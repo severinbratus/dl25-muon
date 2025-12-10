@@ -1,0 +1,16 @@
+name: muongpt
+channels:
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+    - numpy
+    - transformers
+    - datasets
+    - tiktoken
+    - wandb
+    - tqdm
+    - matplotlib
+    - scipy
+    - curvlinops-for-pytorch
