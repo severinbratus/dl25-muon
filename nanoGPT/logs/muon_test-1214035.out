@@ -1,0 +1,27 @@
+error: a uenv session is already running.
+It is not possible to call 'uenv start' or 'uenv run' inside a uenv session.
+You need to finish the current session by typing 'exit' or hitting '<ctrl-d>'.
+/iopsstor/scratch/cscs/tvanteeffelen/DL/nanoGPT/train.py:198: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
+Overriding: compile = False
+Overriding: eval_iters = 20
+Overriding: log_interval = 10
+Overriding: max_iters = 100
+Overriding: batch_size = 12
+Overriding: block_size = 256
+Overriding: device = cuda
+tokens per iteration will be: 122,880
+Initializing a new model from scratch
+defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)
+number of parameters: 123.59M
+running with Muon optimizer
+Traceback (most recent call last):
+  File "/iopsstor/scratch/cscs/tvanteeffelen/DL/nanoGPT/train.py", line 219, in <module>
+    optimizer = Muon(
+                ^^^^^
+  File "/iopsstor/scratch/cscs/tvanteeffelen/DL/nanoGPT/muon_optim/muon.py", line 18, in __init__
+    self.muon_params = params if adamw_params is None else [p for p in params if p not in adamw_params]
+                                                                                 ^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: Boolean value of Tensor with more than one value is ambiguous
+srun: error: nid007658: task 0: Exited with exit code 1
+srun: Terminating StepId=1214035.0

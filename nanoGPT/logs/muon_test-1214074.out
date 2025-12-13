@@ -1,0 +1,30 @@
+error: a uenv session is already running.
+It is not possible to call 'uenv start' or 'uenv run' inside a uenv session.
+You need to finish the current session by typing 'exit' or hitting '<ctrl-d>'.
+/iopsstor/scratch/cscs/tvanteeffelen/DL/nanoGPT/train.py:198: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
+Overriding: dataset = shakespeare_char
+Overriding: compile = False
+Overriding: eval_iters = 20
+Overriding: log_interval = 10
+Overriding: max_iters = 100
+Overriding: batch_size = 12
+Overriding: block_size = 256
+Overriding: device = cuda
+tokens per iteration will be: 122,880
+found vocab_size = 65 (inside data/shakespeare_char/meta.pkl)
+Initializing a new model from scratch
+number of parameters: 85.00M
+running with Muon optimizer
+step 0: train loss 4.3498, val loss 4.3496
+iter 0: loss 4.3419, time 1431.35ms, mfu -100.00%
+iter 10: loss 4.2603, time 663.47ms, mfu 31.96%
+iter 20: loss 4.2039, time 664.53ms, mfu 31.95%
+iter 30: loss 4.1025, time 664.04ms, mfu 31.95%
+iter 40: loss 4.0403, time 667.28ms, mfu 31.93%
+iter 50: loss 3.9113, time 665.76ms, mfu 31.92%
+iter 60: loss 3.8037, time 668.15ms, mfu 31.90%
+iter 70: loss 3.7375, time 668.15ms, mfu 31.89%
+iter 80: loss 3.6609, time 671.62ms, mfu 31.86%
+iter 90: loss 3.5740, time 670.37ms, mfu 31.83%
+iter 100: loss 3.5272, time 673.30ms, mfu 31.80%
