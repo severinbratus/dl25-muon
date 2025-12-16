@@ -18,3 +18,47 @@ My specs:
 ```
 NVIDIA-SMI 580.95.05              Driver Version: 580.95.05      CUDA Version: 13.0
 ```
+
+# Getting Started
+
+## 1. Connect to the Cluster
+Connect to the login node via SSH using your university credentials on a local terminal from your computer:
+```bash
+ssh <your_username>@student-cluster.inf.ethz.ch
+```
+Do NOT try to use the JupyterHub link provided, as it will launch an interactive session and use up those precious 90 GPU hours.
+## 2. One-Time Setup
+### Step A: Install Miniconda
+```bash
+wget [https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh](https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh)
+bash Miniconda3-latest-Linux-x86_64.sh
+```
+After installation, run exit to disconnect, then SSH back in to activate Conda.
+### Step B: Clone the Repository
+```bash
+git clone [https://github.com/severinbratus/dl25-muon](https://github.com/severinbratus/dl25-muon)
+cd dl25-muon
+```
+### Step C: Create the Environment
+Use the provided .yml file to create the base environment.
+```bash
+conda env create -f environment.yml
+conda activate muongpt
+```
+### Step D: Install PyTorch
+```bash
+pip install --pre torch torchvision torchaudio --index-url [https://download.pytorch.org/whl/nightly/cu128](https://download.pytorch.org/whl/nightly/cu128)
+```
+### Step E: Prepare the Dataset
+Compile the Shakespeare dataset into binary files for training.
+```bash
+cd nanoGPT
+python data/shakespeare_char/prepare.py
+```
+## 2. Running Experiments
+Run the following simple script and check the logs directory for the latest output:
+```bash
+sbatch run.sh
+```
+If the output log shows no big errors and you see a few iterations of training, you're all good to begin! Note the format of the run.sh file for job submissions to this cluster.
+
