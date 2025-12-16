@@ -40,7 +40,7 @@ git clone [https://github.com/severinbratus/dl25-muon](https://github.com/severi
 cd dl25-muon
 ```
 ### Step C: Create the Environment
-Use the provided .yml file to create the base environment.
+Use the provided `.yml` file to create the base environment.
 ```bash
 conda env create -f environment.yml
 conda activate muongpt
@@ -55,10 +55,18 @@ Compile the Shakespeare dataset into binary files for training.
 cd nanoGPT
 python data/shakespeare_char/prepare.py
 ```
-## 2. Running Experiments
+## 3. Running Experiments
 Run the following simple script and check the logs directory for the latest output:
 ```bash
 sbatch run.sh
 ```
-If the output log shows no big errors and you see a few iterations of training, you're all good to begin! Note the format of the run.sh file for job submissions to this cluster.
+If the output log shows no big errors and you see a few iterations of training, you're all good to begin! Note the format of the `run.sh` file for job submissions to this cluster.
+
+
+## 4. Modifications to nanoGPT
+
+The directory `muon_optim` was added and contains a basic implementation of Muon (and manual implementation of AdamW) adapted from: https://huggingface.co/datasets/bird-of-paradise/muon-tutorial/blob/main/Muon.ipynb
+
+The `train.py` was modified accordingly to accomodate the muon optimizer.
+
 
