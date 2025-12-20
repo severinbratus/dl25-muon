@@ -30,13 +30,13 @@ Do NOT try to use the JupyterHub link provided, as it will launch an interactive
 ## 2. One-Time Setup
 ### Step A: Install Miniconda
 ```bash
-wget [https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh](https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh)
+wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
 bash Miniconda3-latest-Linux-x86_64.sh
 ```
 After installation, run exit to disconnect, then SSH back in to activate Conda.
 ### Step B: Clone the Repository
 ```bash
-git clone [https://github.com/severinbratus/dl25-muon](https://github.com/severinbratus/dl25-muon)
+git clone https://github.com/severinbratus/dl25-muon
 cd dl25-muon
 ```
 ### Step C: Create the Environment
@@ -47,7 +47,7 @@ conda activate muongpt
 ```
 ### Step D: Install PyTorch
 ```bash
-pip install --pre torch torchvision torchaudio --index-url [https://download.pytorch.org/whl/nightly/cu128](https://download.pytorch.org/whl/nightly/cu128)
+pip install --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/cu128
 ```
 ### Step E: Prepare the Dataset
 Compile the Shakespeare dataset into binary files for training.
