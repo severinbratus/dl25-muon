@@ -23,11 +23,15 @@ import pickle
 from contextlib import nullcontext
 
 import numpy as np
+import scipy
 import torch
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import init_process_group, destroy_process_group
+from torch.nn import functional as F
 
 from muon_optim.muon import Muon
+
+from curvlinops import HessianLinearOperator
 
 from model import GPTConfig, GPT
 
@@ -339,7 +343,35 @@ while True:
     scaler.update()
     # flush the gradients as soon as we can, no need for this memory anymore
     optimizer.zero_grad(set_to_none=True)
+    
+    if iter_num % eval_interval == 0:
+        # Construct Hessian LinOp, & record sharpness
+        model_func = lambda x: model(x, return_full_logits=True)[0]
+        # From model.py, line 170
+        def loss_func(logits, targets):
+            print(f"{logits.shape=}")
+            print(f"{targets.shape=}")
+            return F.cross_entropy(
+                logits.view(-1, logits.size(-1)),
+                targets.view(-1),
+                ignore_index=-1
+            )
+        loss_func.reduction = "mean"
+        # See https://github.com/f-dangel/curvlinops/blob/main/curvlinops/_torch_base.py
+        params = [p for p in model.parameters() if p.requires_grad]
+        data = [(X, Y)]
+        print(f"{X.shape=}")
+        print(f"{Y.shape=}")
 
+        H = HessianLinearOperator(model_func, loss_func, params, data).to_scipy()
+        # https://curvlinops.readthedocs.io/en/latest/basic_usage/example_eigenvalues.html#sphx-glr-basic-usage-example-eigenvalues-py
+        top_k_evals, _ = scipy.sparse.linalg.eigsh(H, k=1, which='LM')
+        sharpness = top_k_evals[0].real
+        wandb.log({
+            "iter": iter_num,
+            "hessian/sharpness": sharpness,
+        })
+    
     # timing and logging
     t1 = time.time()
     dt = t1 - t0
