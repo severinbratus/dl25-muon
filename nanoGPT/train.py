@@ -34,6 +34,14 @@ from muon_optim.muon import Muon
 from curvlinops import HessianLinearOperator
 
 from model import GPTConfig, GPT
+from util import clear_cuda_memory
+
+clear_cuda_memory()
+
+# this is to fix: RuntimeError: derivative for aten::_scaled_dot_product_efficient_attention_backward is not implemented
+torch.backends.cuda.enable_flash_sdp(False)
+torch.backends.cuda.enable_mem_efficient_sdp(False)
+torch.backends.cuda.enable_math_sdp(True)
 
 # -----------------------------------------------------------------------------
 # default config values designed to train a gpt2 (124M) on OpenWebText
@@ -46,7 +54,7 @@ eval_only = False # if True, script exits right after the first eval
 always_save_checkpoint = True # if True, always save a checkpoint after each eval
 init_from = 'scratch' # 'scratch' or 'resume' or 'gpt2*'
 # wandb logging
-wandb_log = False # disabled by default
+wandb_log = True # disabled by default
 wandb_project = 'owt'
 wandb_run_name = 'gpt2' # 'run' + str(time.time())
 # data
@@ -204,6 +212,7 @@ scaler = torch.cuda.amp.GradScaler(enabled=(dtype == 'float16'))
 # optimizer
 # Toggle this to 'muon' or 'adamw'
 optimizer_type = 'muon' 
+# optimizer_type = 'adamw' 
 
 if optimizer_type == 'muon':
     print("running with Muon optimizer")
@@ -301,7 +310,7 @@ while True:
                 "val/loss": losses['val'],
                 "lr": lr,
                 "mfu": running_mfu*100, # convert to percentage
-            })
+            }, step=iter_num)
         if losses['val'] < best_val_loss or always_save_checkpoint:
             best_val_loss = losses['val']
             if iter_num > 0:
@@ -344,13 +353,13 @@ while True:
     # flush the gradients as soon as we can, no need for this memory anymore
     optimizer.zero_grad(set_to_none=True)
     
+    # TODO move this where appropriate
+    # TODO compute H wrt what data?
     if iter_num % eval_interval == 0:
         # Construct Hessian LinOp, & record sharpness
         model_func = lambda x: model(x, return_full_logits=True)[0]
         # From model.py, line 170
         def loss_func(logits, targets):
-            print(f"{logits.shape=}")
-            print(f"{targets.shape=}")
             return F.cross_entropy(
                 logits.view(-1, logits.size(-1)),
                 targets.view(-1),
@@ -360,17 +369,16 @@ while True:
         # See https://github.com/f-dangel/curvlinops/blob/main/curvlinops/_torch_base.py
         params = [p for p in model.parameters() if p.requires_grad]
         data = [(X, Y)]
-        print(f"{X.shape=}")
-        print(f"{Y.shape=}")
 
         H = HessianLinearOperator(model_func, loss_func, params, data).to_scipy()
         # https://curvlinops.readthedocs.io/en/latest/basic_usage/example_eigenvalues.html#sphx-glr-basic-usage-example-eigenvalues-py
         top_k_evals, _ = scipy.sparse.linalg.eigsh(H, k=1, which='LM')
         sharpness = top_k_evals[0].real
+        print(f"H! iter {iter_num}: sharpness {sharpness:.4f}")
         wandb.log({
             "iter": iter_num,
             "hessian/sharpness": sharpness,
-        })
+        }, step=iter_num)
     
     # timing and logging
     t1 = time.time()
@@ -393,3 +401,6 @@ while True:
 
 if ddp:
     destroy_process_group()
+
+if wandb_log and master_process:
+    wandb.finish()
