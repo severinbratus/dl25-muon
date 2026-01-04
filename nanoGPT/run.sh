@@ -1,29 +1,20 @@
 #!/bin/bash
 #SBATCH --job-name=muon_test
-#SBATCH --time=00:15:00             # 15 minutes is enough for a test
-#SBATCH --nodes=1
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=12      
-#SBATCH --gpus-per-node=1
-#SBATCH --partition=debug           # Use 'debug' for quick tests, 'normal' for real runs
-#SBATCH --output=logs/%x-%j.out     # Save logs to a folder
-#SBATCH --account=large-sc-2
+#SBATCH --time=00:15:00
+#SBATCH --account=deep_learning
+#SBATCH --output=logs/%x-%j.out
 
-# 1. Load the System Environment (The "UENV" way)
-# Make sure this matches the image you pulled (e.g., pytorch/v2.8.0)
-uenv start pytorch/v2.8.0 --view=default
+# 1. Load Modules / Conda
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate muongpt
 
-# 2. Activate your virtual environment
-source ~/scratch/DL/muon_venv/bin/activate
-
-# 3. Create log folder if missing
+# 2. Create log folder
 mkdir -p logs
 
-# 4. Run the Training
-# We disable compilation for the first test to make it start faster (debugging)
-# We limit it to 100 iters so it finishes quickly
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-srun python train.py \
+# 3. Run Training
+export OMP_NUM_THREADS=4
+
+python train.py \
     --dataset=shakespeare_char \
     --compile=False \
     --eval_iters=20 \
