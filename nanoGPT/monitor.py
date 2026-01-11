@@ -1,323 +1,309 @@
-import torch
-import copy
+import os
+import time
 import math
-from functools import partial
+import argparse
+import numpy as np
+import torch
+from contextlib import nullcontext
 
-# The worst case sharpness measure uses the AutoPGD algorithm and is an implementation
-# adapted from https://github.com/tml-epfl/sharpness-vs-generalization/blob/main/sharpness.py 
-
-class GPTSharpnessAdapter(torch.nn.Module):
-    """
-    Adapts nanoGPT to look like a standard classifier to the sharpness code.
-    Input: (B, T) indices
-    Output: (B*T, Vocab) logits
-    """
-    def __init__(self, gpt_model):
-        super().__init__()
-        self.model = gpt_model
-
-    def forward(self, x):
-        logits, _ = self.model(x, targets=x)
-        
-        # Flatten batch and time dimensions
-        return logits.view(-1, logits.size(-1))
-
-def gpt_loss_func(output, target):
-    """
-    Standard CrossEntropy for flattened GPT logits.
-    """
-    return torch.nn.functional.cross_entropy(output, target.view(-1))
-
-def random_init_lw(delta_dict, rho, orig_param_dict, norm='linf', adaptive=True):
-    for param in delta_dict:
-        if norm == 'l2':
-            delta_dict[param] = torch.randn_like(delta_dict[param])
-        elif norm == 'linf':
-            delta_dict[param] = (2 * torch.rand_like(delta_dict[param]) - 1)
-            
-    for param in delta_dict:
-        param_norm_curr = orig_param_dict[param].abs() if adaptive else 1.0
-        delta_dict[param] *= rho * param_norm_curr
-    return delta_dict
-
-def weight_ascent_step_momentum(model, x, y, loss_f, orig_param_dict, delta_dict, prev_delta_dict,
-                                step_size, rho, momentum=0.75, adaptive=True):
-    
-    # Backup current perturbation
-    delta_dict_backup = {p: delta_dict[p].clone() for p in delta_dict}
-
-    # Gradient Calculation
-    model.zero_grad(set_to_none=True)
-    output = model(x)
-    loss = loss_f(output, y)
-    loss.backward()
-
-    with torch.no_grad():
-        # Gradient Ascent Step
-        for name, param in model.named_parameters():
-            if param.grad is None or name not in delta_dict: continue
-            grad_sign = param.grad.sign()
-            scale = orig_param_dict[name].abs() if adaptive else 1.0
-            delta_dict[name] += step_size * grad_sign * scale
+# Assumes model.py and the NEW muon.py are in the same folder
+from model import GPTConfig, GPT
+from muon import Muon
 
 
-    # Projection Step
-    with torch.no_grad():
-        for name in delta_dict:
-            param_scale = orig_param_dict[name].abs() if adaptive else 1.0
-            threshold = param_scale * rho
-            delta_dict[name] = torch.max(torch.min(delta_dict[name], threshold), -threshold)
-        
-        # Apply Momentum
-        for name in delta_dict:
-            delta_dict[name] = momentum*delta_dict[name] + (1-momentum)*prev_delta_dict[name]
-            
-        # Update Model Weights
-        for name, param in model.named_parameters():
-            if name in delta_dict:
-                param.data = orig_param_dict[name] + delta_dict[name]
-                prev_delta_dict[name] = delta_dict_backup[name]
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train GPT with Muon Optimizer")
 
-    return delta_dict, prev_delta_dict
+    # I/O
+    parser.add_argument("--out_dir", type=str, default="out", help="Output directory")
+    # CHANGED: Default is None so we can infer it from --dataset later
+    parser.add_argument(
+        "--data_dir", type=str, default=None, help="Data directory override"
+    )
+    parser.add_argument(
+        "--dataset", type=str, default="shakespeare_char", help="Dataset name"
+    )
+    parser.add_argument(
+        "--eval_interval", type=int, default=2000, help="Eval every N steps"
+    )
+    parser.add_argument(
+        "--log_interval", type=int, default=10, help="Log every N steps"
+    )
+    parser.add_argument(
+        "--eval_iters", type=int, default=200, help="Num batches for eval"
+    )
 
-def estimate_worstcase_adaptive_sharpness(model, get_batch_fn, device, n_batches=2, rho=0.01, adaptive=True):
-    """
-    Main entry point for sharpness calculation in train.py
-    """
-    print(f"Measuring Sharpness (rho={rho}, adaptive={adaptive})...")
-    
-    # Wrap the model
-    wrapped_model = GPTSharpnessAdapter(model)
-    wrapped_model.eval() 
-    
-    orig_state_dict = copy.deepcopy(wrapped_model.model.state_dict())
-    orig_params = {n: p.clone() for n, p in wrapped_model.named_parameters() if p.requires_grad}
-    
-    batches = []
-    for _ in range(n_batches):
-        x, y = get_batch_fn('train')
-        batches.append((x, y))
+    # Model Config
+    parser.add_argument("--n_layer", type=int, default=12)
+    parser.add_argument("--n_head", type=int, default=12)
+    parser.add_argument("--n_embd", type=int, default=768)
+    parser.add_argument("--block_size", type=int, default=1024)
+    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument(
+        "--bias", action="store_true", help="Enable bias in LayerNorms/Linear"
+    )
 
-    n_iters = 10 
-    momentum = 0.75
-    step_size = 2.0 * rho 
-    
-    total_sharpness = 0.0
-    
-    for x, y in batches:
-        # Reset to origin
-        wrapped_model.model.load_state_dict(orig_state_dict)
-        
-        # Initialize delta_dict using wrapped_model names to match orig_params
-        delta_dict = {n: torch.zeros_like(p) for n, p in wrapped_model.named_parameters() if p.requires_grad}
-        delta_dict = random_init_lw(delta_dict, rho, orig_params, adaptive=adaptive)
-        prev_delta_dict = {n: d.clone() for n, d in delta_dict.items()}
-        
-        # Apply init
-        with torch.no_grad():
-            for n, p in wrapped_model.named_parameters():
-                if n in delta_dict: p.data += delta_dict[n]
+    # Optimization
+    parser.add_argument("--batch_size", type=int, default=12, help="Micro-batch size")
+    parser.add_argument(
+        "--grad_accum_steps", type=int, default=40, help="Gradient accumulation steps"
+    )
+    parser.add_argument(
+        "--learning_rate", type=float, default=6e-4, help="Max learning rate"
+    )
+    parser.add_argument(
+        "--max_iters", type=int, default=600000, help="Total iterations"
+    )
+    parser.add_argument("--weight_decay", type=float, default=0.1)
+    parser.add_argument("--beta1", type=float, default=0.9)
+    parser.add_argument("--beta2", type=float, default=0.95)
+    parser.add_argument("--grad_clip", type=float, default=1.0)
 
-        # Calculate initial loss
-        with torch.no_grad():
-            init_logits = wrapped_model(x)
-            init_loss = gpt_loss_func(init_logits, y).item()
+    # Muon Specifics
+    parser.add_argument(
+        "--muon_momentum", type=float, default=0.95, help="Momentum for Muon"
+    )
+    parser.add_argument(
+        "--ns_steps", type=int, default=5, help="Newton-Schulz iterations"
+    )
+    parser.add_argument(
+        "--lr_scale_rule",
+        type=str,
+        default="keller-jordan",
+        choices=["keller-jordan", "moonshot", "None"],
+    )
 
-        # Maximization loop
-        current_loss = init_loss
-        for _ in range(n_iters):
-            # The adapter handles the flattening and dropping the loss tuple.
-            delta_dict, prev_delta_dict = weight_ascent_step_momentum(
-                wrapped_model, x, y, gpt_loss_func, orig_params, delta_dict, prev_delta_dict,
-                step_size, rho, momentum, adaptive=adaptive
+    # LR Schedule
+    parser.add_argument("--warmup_iters", type=int, default=2000)
+    parser.add_argument("--min_lr", type=float, default=6e-5)
+
+    # System
+    parser.add_argument(
+        "--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu"
+    )
+    parser.add_argument(
+        "--dtype",
+        type=str,
+        default="bfloat16",
+        choices=["float32", "bfloat16", "float16"],
+    )
+    parser.add_argument("--compile", action="store_true", help="Use torch.compile")
+
+    return parser.parse_args()
+
+
+def get_batch(args, split, train_data, val_data, device):
+    data = train_data if split == "train" else val_data
+    ix = torch.randint(len(data) - args.block_size, (args.batch_size,))
+    x = torch.stack(
+        [torch.from_numpy((data[i : i + args.block_size]).astype(np.int64)) for i in ix]
+    )
+    y = torch.stack(
+        [
+            torch.from_numpy((data[i + 1 : i + 1 + args.block_size]).astype(np.int64))
+            for i in ix
+        ]
+    )
+
+    if args.device == "cuda":
+        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(
+            device, non_blocking=True
+        )
+    else:
+        x, y = x.to(device), y.to(device)
+    return x, y
+
+
+@torch.no_grad()
+def estimate_loss(model, args, train_data, val_data, ctx):
+    out = {}
+    model.eval()
+    for split in ["train", "val"]:
+        losses = torch.zeros(args.eval_iters)
+        for k in range(args.eval_iters):
+            X, Y = get_batch(args, split, train_data, val_data, args.device)
+            with ctx:
+                logits, loss = model(X, Y)
+            losses[k] = loss.item()
+        out[split] = losses.mean()
+    model.train()
+    return out
+
+
+def main():
+    args = parse_args()
+    os.makedirs(args.out_dir, exist_ok=True)
+
+    # --- DATASET PATH LOGIC ---
+    # If data_dir is not provided, infer it from the dataset name
+    if args.data_dir is None:
+        args.data_dir = os.path.join("data", args.dataset)
+
+    print(f"Loading data from: {args.data_dir}")
+
+    # Setup Device and Precision
+    torch.manual_seed(1337)
+    device = args.device
+    ptdtype = {
+        "float32": torch.float32,
+        "bfloat16": torch.bfloat16,
+        "float16": torch.float16,
+    }[args.dtype]
+    ctx = (
+        nullcontext()
+        if device == "cpu"
+        else torch.amp.autocast(device_type="cuda", dtype=ptdtype)
+    )
+    scaler = torch.cuda.amp.GradScaler(enabled=(args.dtype == "float16"))
+
+    # Load Data
+    data_path = os.path.join(args.data_dir, "train.bin")
+    train_data = np.memmap(data_path, dtype=np.uint16, mode="r")
+    val_data = np.memmap(
+        os.path.join(args.data_dir, "val.bin"), dtype=np.uint16, mode="r"
+    )
+
+    # Determine Vocab Size
+    # For shakespeare_char, this should find the meta.pkl and set vocab_size to ~65
+    meta_path = os.path.join(args.data_dir, "meta.pkl")
+    vocab_size = 50304  # fallback default
+    if os.path.exists(meta_path):
+        import pickle
+
+        with open(meta_path, "rb") as f:
+            meta = pickle.load(f)
+        vocab_size = meta["vocab_size"]
+        print(f"Found vocab_size = {vocab_size} (loaded from {meta_path})")
+    else:
+        print(
+            f"WARNING: No meta.pkl found at {meta_path}, using default vocab_size={vocab_size}"
+        )
+
+    # Initialize Model
+    print("Initializing model...")
+    gptconf = GPTConfig(
+        n_layer=args.n_layer,
+        n_head=args.n_head,
+        n_embd=args.n_embd,
+        block_size=args.block_size,
+        dropout=args.dropout,
+        bias=args.bias,
+        vocab_size=vocab_size,
+    )
+    model = GPT(gptconf)
+    model.to(device)
+
+    # --- OPTIMIZER SETUP ---
+    print("Configuring Optimizer...")
+    muon_params = []
+    adamw_params = []
+
+    for name, p in model.named_parameters():
+        if p.requires_grad:
+            # FILTER: Embeddings and Output Head (tied) must go to AdamW
+            # "wte" = Token Embeddings, "wpe" = Positional Embeddings
+            is_embedding = any(k in name for k in ["wte", "wpe", "embed"])
+
+            # CONDITION: Must be 2D and NOT an embedding to use Muon
+            if p.ndim >= 2 and not is_embedding:
+                muon_params.append(p)
+            else:
+                adamw_params.append(p)
+
+    print(f"Muon params: {len(muon_params)} tensors")
+    print(f"AdamW params: {len(adamw_params)} tensors")
+
+    # Define arguments for the internal AdamW
+    adamw_kwargs = {
+        "lr": args.learning_rate,
+        "betas": (args.beta1, args.beta2),
+        "weight_decay": args.weight_decay,
+        "eps": 1e-8,
+    }
+
+    # Initialize Muon with the updated signature
+    optimizer = Muon(
+        muon_params,
+        adamw_params=adamw_params,
+        lr=args.learning_rate,
+        momentum=args.muon_momentum,
+        ns_steps=args.ns_steps,
+        lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
+        adamw_kwargs=adamw_kwargs,
+    )
+
+    if args.compile:
+        print("Compiling model...")
+        model = torch.compile(model)
+
+    # LR Scheduler (Cosine)
+    def get_lr(it):
+        if it < args.warmup_iters:
+            return args.learning_rate * (it + 1) / (args.warmup_iters + 1)
+        if it > args.max_iters:
+            return args.min_lr
+        decay_ratio = (it - args.warmup_iters) / (args.max_iters - args.warmup_iters)
+        coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+        return args.min_lr + coeff * (args.learning_rate - args.min_lr)
+
+    # Training Loop
+    X, Y = get_batch(args, "train", train_data, val_data, device)
+    t0 = time.time()
+
+    for iter_num in range(args.max_iters):
+
+        # 1. Update Learning Rate
+        lr = get_lr(iter_num)
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = lr
+
+        # 2. Forward Backward (with Grad Accumulation)
+        for micro_step in range(args.grad_accum_steps):
+            with ctx:
+                logits, loss = model(X, Y)
+                loss = loss / args.grad_accum_steps  # Scale loss
+
+            # Async prefetch
+            X, Y = get_batch(args, "train", train_data, val_data, device)
+
+            # Backward
+            scaler.scale(loss).backward()
+
+        # 3. Clip Gradients
+        if args.grad_clip != 0.0:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+
+        # 4. Step
+        scaler.step(optimizer)
+        scaler.update()
+        optimizer.zero_grad(set_to_none=True)
+
+        # 5. Logging
+        if iter_num % args.log_interval == 0:
+            lossf = loss.item() * args.grad_accum_steps
+            dt = time.time() - t0
+            t0 = time.time()
+            print(
+                f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms, lr {lr:.2e}"
             )
-            
-            with torch.no_grad():
-                logits = wrapped_model(x)
-                loss = gpt_loss_func(logits, y).item()
-                if loss > current_loss:
-                    current_loss = loss
-        
-        sharpness = current_loss - init_loss
-        total_sharpness += sharpness
 
-    # Cleanup
-    wrapped_model.model.load_state_dict(orig_state_dict)
-    
-    return total_sharpness / n_batches
+        # 6. Evaluation
+        if iter_num > 0 and iter_num % args.eval_interval == 0:
+            losses = estimate_loss(model, args, train_data, val_data, ctx)
+            print(
+                f"EVAL: step {iter_num}, train loss {losses['train']:.4f}, val loss {losses['val']:.4f}"
+            )
 
-# -----------------------------------------------------------------------------
-# Muon Eedge of Stability Analyzer
-# -----------------------------------------------------------------------------
-
-# Our goal is to find the largest eigenvalue of the preconditioned Hessian matrix without ever explicitly
-# constructing the full matrices.
-#
-# 1) We start with defining what preconditioning Muon means
-# We can view the standard muon update rule (θ_{t+1} <- θ_t - η * O_t) as a preconditioned gradient step:
-# θ_{t+1} <- θ_t - η * P^-1 G_t
-# where G_t is the gradient and P^-1 is the implicit preconditioner matrix.
-#
-# We want to find the dominant eigenvalue lambda_max of the combined operator:
-# A = P^-1 H
-# where H = ∇^2 L(θ) is the Hessian.
-#
-# 2) Next we compute the Implicit Preconditioner (P^-1)
-# Using Singular Value Decomposition (SVD), let the gradient/momentum be G_t = U Σ V^T.
-# The Muon optimizer produces O_t = U V^T (it sets the singular values Σ all to 1), see e.g. https://www.emergentmind.com/topics/muon-optimizer
-#
-# We can define a helper matrix M representing the "magnitude" or curvature that Muon removes. 
-# M = G_t O_t^T
-# Substitute the SVD terms:
-# M = (U Σ V^T) (V U^T) = U Σ U^T
-#
-# The inverse of this matrix is:
-# M^-1 = U Σ^-1 U^T
-# Notice that if we apply this to the gradient G_t:
-# M^-1 G_t = (U Σ^-1 U^T) (U Σ V^T) = U I V^T = U V^T = O_t
-# Thus: The matrix M^-1 acts exactly as our preconditioner P^-1. Wonderful.
-#
-# 3) To make the computation feasible now:
-# We use Power Iteration to find the largest eigenvalue of A = M^-1 H.
-# The iteration rule is:
-# v_{k+1} <- (A v_k) / ||A v_k|| = (M^-1 H v_k) / ||M^-1 H v_k||
-#
-# This breaks down into two computational stages per step:
-# 1. Apply H: Compute w = H v_k.
-# 2. Apply M^-1: Compute z = M^-1 w.
-#
-# 4) The "Linear Solve" Trick
-# Computing z = M^-1 w explicitly is expensive because it requires inverting M.
-# Instead, we rearrange the equation:
-# z = M^-1 w implies M z = w
-#
-# Since we constructed M = G_t O_t^T using the tensors already in memory, we simply solve this linear system for z.
-# * M is a small square matrix (e.g., 1024 x 1024)
-# * Solving Mz=w (via Cholesky or LU decomposition) is extremely fast on a GPU
-# * We can also use a finite difference approximation of the second derivative to avoid doing a backprop every iteration
+            # Save Checkpoint
+            checkpoint = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "args": vars(args),
+                "iter_num": iter_num,
+            }
+            torch.save(checkpoint, os.path.join(args.out_dir, "ckpt.pt"))
 
 
-def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, n_iter=10, sigma=1e-3, epsilon=1e-6):
-    """
-    Efficiently estimates the top eigenvalue of M^{-1}H using Finite Difference HVP.
-    """
-    # Setup Phase
-    with torch.no_grad():
-        M_factors = {}
-        muon_params = []
-        
-        # Identify Muon parameters and pre-factorize M
-        for group in optimizer.param_groups:
-            is_muon_group = any(p.ndim >= 2 for p in group['params'])
-            if not is_muon_group: continue
-
-            for p in group['params']:
-                if p.grad is None or p.ndim < 2: continue
-                
-                state = optimizer.state[p]
-                if 'momentum_buffer' not in state: continue
-                
-                G_t = state['momentum_buffer']
-                
-                # Newton-Schulz for O_t
-                O_t = G_t.bfloat16()
-                O_t /= (O_t.norm() + 1e-7)
-                if O_t.shape[0] > O_t.shape[1]: O_t = O_t.T
-                for _ in range(5):
-                    A = O_t @ O_t.T
-                    B = -4.7750 * A + 2.0315 * A @ A
-                    O_t = 3.4445 * O_t + B @ O_t
-                if G_t.shape[0] > G_t.shape[1]: O_t = O_t.T
-                O_t = O_t.type_as(G_t)
-
-                # Construct M
-                R, C = G_t.shape
-                if R > C: M = G_t.T @ O_t  # Tall
-                else:     M = G_t @ O_t.T  # Wide
-                
-                # Factorize M
-                M_reg = M + torch.eye(M.size(0), device=device, dtype=M.dtype) * epsilon
-                try:
-                    L = torch.linalg.cholesky(M_reg.float())
-                    M_factors[p] = L.to(p.dtype)
-                    muon_params.append(p)
-                except RuntimeError:
-                    pass 
-
-        if not muon_params:
-            return 0.0
-
-        # Initialize v
-        v = {p: torch.randn_like(p) for p in muon_params}
-        global_norm = torch.sqrt(sum((x.flatten()**2).sum() for x in v.values()))
-        for p in v: v[p] /= global_norm
-
-    # Iteration Loop 
-    X, Y = get_batch_fn('train')
-    eigenvalue = 0.0
-    
-    was_training = model.training
-    model.eval() 
-    
-    try:
-        # Calculate Baseline Gradients
-        model.zero_grad()
-        with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16):
-            _, loss_base = model(X, Y)
-        loss_base.backward()
-        
-        base_grads = {p: p.grad.clone() for p in muon_params}
-        model.zero_grad()
-
-        for i in range(n_iter):
-            # Finite Difference HVP Step
-            # Perturb weights
-            with torch.no_grad():
-                for p in muon_params:
-                    p.data.add_(v[p], alpha=sigma)
-            
-            # Compute gradients at theta'
-            with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16):
-                _, loss_pert = model(X, Y)
-            loss_pert.backward()
-            
-            # Restore weights
-            with torch.no_grad():
-                for p in muon_params:
-                    p.data.add_(v[p], alpha=-sigma)
-            
-            # Calculate w = H*v approx
-            w = {}
-            with torch.no_grad():
-                for p in muon_params:
-                    w[p] = (p.grad - base_grads[p]) / sigma
-            
-            model.zero_grad()
-
-            # Preconditioner Step & Update 
-            with torch.no_grad():
-                z = {}
-                for p in muon_params:
-                    L = M_factors[p]
-                    w_k = w[p]
-                    if p.shape[0] > p.shape[1]: # Tall
-                        sol = torch.cholesky_solve(w_k.T.float(), L.float())
-                        z[p] = sol.T.type_as(p)
-                    else: # Wide
-                        sol = torch.cholesky_solve(w_k.float(), L.float())
-                        z[p] = sol.type_as(p)
-
-                # Rayleigh Quotient
-                num = sum((v[p] * z[p]).sum() for p in muon_params)
-                eigenvalue = num.item()
-
-                # Update v
-                z_norm = torch.sqrt(sum((z_p.flatten()**2).sum() for z_p in z.values()))
-                for p in muon_params:
-                    v[p] = z[p] / (z_norm + 1e-8)
-
-    finally:
-        model.train(was_training)
-        del base_grads, w, z, v, M_factors
-
-    return eigenvalue
+if __name__ == "__main__":
+    main()

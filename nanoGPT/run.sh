@@ -12,14 +12,16 @@ conda activate muongpt
 mkdir -p logs
 
 # 3. Run Training
-export OMP_NUM_THREADS=4
+export OMP_NUM_THREADS=8
 
+# Updated to use standard argparse flags
 python train.py \
-    --dataset=shakespeare_char \
-    --compile=False \
-    --eval_iters=20 \
-    --log_interval=10 \
-    --max_iters=100 \
-    --batch_size=12 \
-    --block_size=256 \
-    --device=cuda
+    --dataset shakespeare_char \
+    --eval_interval 1 \
+    --log_interval 1 \
+    --max_iters 100 \
+    --batch_size 16 \
+    --block_size 256 \
+    --device cuda \
+    --out_dir out/muon_test \
+    --lr_scale_rule keller-jordan \
