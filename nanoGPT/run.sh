@@ -17,11 +17,13 @@ export OMP_NUM_THREADS=8
 # Updated to use standard argparse flags
 python train.py \
     --dataset shakespeare_char \
-    --eval_interval 1 \
+    --eval_interval 5 \
     --log_interval 1 \
-    --max_iters 100 \
-    --batch_size 16 \
+    --max_iters 200 \
+    --batch_size 12 \
     --block_size 256 \
     --device cuda \
     --out_dir out/muon_test \
     --lr_scale_rule keller-jordan \
+    --compute_hessian \
+    --use_muon \

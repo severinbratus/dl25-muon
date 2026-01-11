@@ -4,11 +4,102 @@ import math
 import argparse
 import numpy as np
 import torch
+import torch.nn.attention as attention  # Needed for Hessian compatibility
 from contextlib import nullcontext
+import pickle
 
 # Assumes model.py and the NEW muon.py are in the same folder
 from model import GPTConfig, GPT
-from muon_optim.muon_fused import Muon
+
+# Note: Ensure this matches your file structure.
+try:
+    from muon_optim.muon_fused import Muon
+except ImportError:
+    from muon import Muon
+
+# pyHessian
+try:
+    from pyhessian import hessian
+except ImportError:
+    print(
+        "WARNING: pyhessian not installed. Hessian computation will fail if requested."
+    )
+    hessian = None
+
+
+# --- pyHessian Helper Classes & Functions ---
+
+
+class GPTHessianAdapter(torch.nn.Module):
+    """
+    Wraps the GPT model to make it compatible with pyHessian.
+    pyHessian expects a model that returns output for a criterion,
+    but GPT returns (logits, loss).
+    """
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        # 1. Get logits from GPT: (Batch, Time, Vocab)
+        logits, _ = self.model(x)
+
+        # 2. Extract last token logits: (Batch, Vocab)
+        #    This matches the target shape (Batch,) used in get_hessian_metrics
+        return logits[:, -1, :]
+
+
+def get_hessian_metrics(model, inputs, targets, device):
+    """
+    Calculates the top eigenvalue (sharpness) and Trace (average curvature).
+    """
+    if hessian is None:
+        print("Error: pyhessian not installed.")
+        return 0.0, 0.0
+
+    # 1. Setup Adapter and Criterion
+    model_adapter = GPTHessianAdapter(model)
+    criterion = torch.nn.CrossEntropyLoss()
+
+    # 2. Focus on last token prediction (Batch, )
+    #    The Adapter returns (Batch, Vocab) so targets must be (Batch)
+    if targets.ndim > 1:
+        targets = targets[:, -1]
+
+    hessian_dataloader = [(inputs, targets)]
+
+    # 3. Compute with Flash Attention DISABLED
+    #    We force the 'MATH' backend to ensure double-backward (2nd derivative) works.
+    try:
+        with attention.sdpa_kernel(attention.SDPBackend.MATH):
+            hessian_comp = hessian(
+                model_adapter,
+                criterion,
+                dataloader=hessian_dataloader,
+                cuda=(device == "cuda"),
+            )
+
+            print("Computing Hessian metrics... (this is slow)")
+            
+            # A. Top Eigenvalue (Sharpness)
+            # top_n=1 returns a list, we take the first element
+            top_eigenvalues, _ = hessian_comp.eigenvalues(top_n=1)
+            sharpness = top_eigenvalues[0]
+
+            # B. Trace (Average Curvature)
+            # Returns a list of estimates (Hutchinson method), we take the mean
+            trace_estimates = hessian_comp.trace()
+            trace = np.mean(trace_estimates)
+
+            return sharpness, trace
+
+    except Exception as e:
+        print(f"Failed to compute Hessian: {e}")
+        return 0.0, 0.0
+
+
+# --------------------------------------------
 
 
 def parse_args():
@@ -16,7 +107,6 @@ def parse_args():
 
     # I/O
     parser.add_argument("--out_dir", type=str, default="out", help="Output directory")
-    # CHANGED: Default is None so we can infer it from --dataset later
     parser.add_argument(
         "--data_dir", type=str, default=None, help="Data directory override"
     )
@@ -24,16 +114,14 @@ def parse_args():
         "--dataset", type=str, default="shakespeare_char", help="Dataset name"
     )
     parser.add_argument(
-        "--eval_interval", type=int, default=1, help="Eval every N epochs"
+        "--eval_interval", type=int, default=10, help="Eval every N steps"
     )
-    parser.add_argument(
-        "--log_interval", type=int, default=1, help="Log every N epochs"
-    )
+    parser.add_argument("--log_interval", type=int, default=1, help="Log every N steps")
     parser.add_argument(
         "--eval_iters", type=int, default=5, help="Number of batches for eval"
     )
     parser.add_argument(
-        "--save_interval", type=int, default=10, help="Save every N epochs"
+        "--save_interval", type=int, default=100, help="Save every N steps"
     )
 
     # Model Config
@@ -54,13 +142,16 @@ def parse_args():
     parser.add_argument(
         "--learning_rate", type=float, default=6e-4, help="Max learning rate"
     )
-    parser.add_argument("--max_iters", type=int, default=100, help="Total epochs")
+    parser.add_argument("--max_iters", type=int, default=100, help="Total iterations")
     parser.add_argument("--weight_decay", type=float, default=0.1)
     parser.add_argument("--beta1", type=float, default=0.9)
     parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--grad_clip", type=float, default=1.0)
 
     # Muon Specifics
+    parser.add_argument(
+        "--use_muon", action="store_true", help="Use Muon optimizer"
+    )
     parser.add_argument(
         "--muon_momentum", type=float, default=0.95, help="Momentum for Muon"
     )
@@ -77,6 +168,13 @@ def parse_args():
     # LR Schedule
     parser.add_argument("--warmup_iters", type=int, default=2000)
     parser.add_argument("--min_lr", type=float, default=6e-5)
+
+    # Hessian Flag
+    parser.add_argument(
+        "--compute_hessian",
+        action="store_true",
+        help="Compute Hessian sharpness during eval",
+    )
 
     # System
     parser.add_argument(
@@ -145,7 +243,6 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
 
     # --- DATASET PATH LOGIC ---
-    # If data_dir is not provided, infer it from the dataset name
     if args.data_dir is None:
         args.data_dir = os.path.join("data", args.dataset)
 
@@ -174,7 +271,6 @@ def main():
     )
 
     # Determine Vocab Size
-    # For shakespeare_char, this should find the meta.pkl and set vocab_size to ~65
     meta_path = os.path.join(args.data_dir, "meta.pkl")
     vocab_size = 50304  # fallback default
     if os.path.exists(meta_path):
@@ -211,7 +307,6 @@ def main():
     for name, p in model.named_parameters():
         if p.requires_grad:
             # FILTER: Embeddings and Output Head (tied) must go to AdamW
-            # "wte" = Token Embeddings, "wpe" = Positional Embeddings
             is_embedding = any(k in name for k in ["wte", "wpe", "embed"])
 
             # CONDITION: Must be 2D and NOT an embedding to use Muon
@@ -223,7 +318,6 @@ def main():
     print(f"Muon params: {len(muon_params)} tensors")
     print(f"AdamW params: {len(adamw_params)} tensors")
 
-    # Define arguments for the internal AdamW
     adamw_kwargs = {
         "lr": args.learning_rate,
         "betas": (args.beta1, args.beta2),
@@ -231,7 +325,6 @@ def main():
         "eps": 1e-8,
     }
 
-    # Initialize Muon with the updated signature
     optimizer = Muon(
         muon_params,
         adamw_params=adamw_params,
@@ -241,6 +334,10 @@ def main():
         lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
         adamw_kwargs=adamw_kwargs,
     )
+
+    if not args.use_muon:
+        print("Using AdamW for all parameters.")
+        optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
 
     if args.compile:
         print("Compiling model...")
@@ -260,9 +357,18 @@ def main():
     X, Y = get_batch(args, "train", train_data, val_data, device)
     t0 = time.time()
 
+    plot_data = {
+        "iter": [],
+        "loss": [],
+        "lr": [],
+        "sharpness": [],
+        "trace": [],
+    }
+
     for iter_num in range(args.max_iters):
         # 1. Update Learning Rate
-        lr = get_lr(iter_num)
+        # lr = get_lr(iter_num)
+        lr = 1e-4
         for param_group in optimizer.param_groups:
             param_group["lr"] = lr
 
@@ -298,26 +404,65 @@ def main():
             lossf = loss.item() * args.grad_accum_steps
             dt = time.time() - t0
             t0 = time.time()
-
             print(
-                f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms, lr {lr:.2e}, accuracy {correct_predictions/total_predictions*100:.4f}%"
+                f"iter {iter_num}: loss {lossf:.4f}, time {dt*1000:.2f}ms, lr {lr:.2e}, accuracy {correct_predictions/total_predictions*100:.2f}%"
             )
 
-        # 6. Evaluation
-        if iter_num > 0 and iter_num % args.eval_interval == 0:
+        # 6. Evaluation and Checkpointing
+        if iter_num > 0 and (
+            iter_num % args.eval_interval == 0 or iter_num % args.save_interval == 0
+        ):
             losses = estimate_loss(model, args, train_data, val_data, ctx)
+
+            # --- HESSIAN METRICS ---
+            sharpness = -1.0
+            trace = -1.0
+            if args.compute_hessian and iter_num % args.eval_interval == 0:
+                old_batch_size = args.batch_size
+                # Use smaller batch for Hessian to avoid OOM
+                args.batch_size = 4 
+                
+                # Use a fresh batch from validation set
+                hx, hy = get_batch(args, "val", train_data, val_data, device)
+                
+                # Clear gradients to ensure pure Hessian calculation
+                model.zero_grad(set_to_none=True)
+                torch.cuda.empty_cache() # Clear cache
+                
+                # Compute (Returns tuple: sharpness, trace)
+                sharpness, trace = get_hessian_metrics(model, hx, hy, device)
+                
+                # Restore
+                model.zero_grad(set_to_none=True)
+                args.batch_size = old_batch_size
+            
+                plot_data["sharpness"].append(sharpness)
+                plot_data["trace"].append(trace)
+                plot_data["iter"].append(iter_num)
+                plot_data["loss"].append(losses["val"])
+                plot_data["lr"].append(lr)
+
+                with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
+                    pickle.dump(plot_data, f)
+
+
             print(
-                f"EVAL: step {iter_num}, train loss {losses['train']:.4f}, val loss {losses['val']:.4f}"
+                f"EVAL: step {iter_num}, train loss {losses['train']:.4f}, val loss {losses['val']:.4f}, sharpness {sharpness:.4f}, trace {trace:.4f}"
             )
-        if iter_num > 0 and iter_num % args.save_interval == 0:
+
             # Save Checkpoint
-            checkpoint = {
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "args": vars(args),
-                "iter_num": iter_num,
-            }
-            torch.save(checkpoint, os.path.join(args.out_dir, f"ckpt_{iter_num}.pt"))
+            if iter_num % args.save_interval == 0:
+                checkpoint = {
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "args": vars(args),
+                    "iter_num": iter_num,
+                    "sharpness": sharpness,
+                    "trace": trace
+                }
+                ckpt_path = os.path.join(args.out_dir, f"ckpt_{iter_num}.pt")
+                print(f"Saving checkpoint to {ckpt_path}")
+                torch.save(checkpoint, ckpt_path)
 
 
 if __name__ == "__main__":
