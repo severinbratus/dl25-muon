@@ -30,6 +30,7 @@ from torch.distributed import init_process_group, destroy_process_group
 from muon_optim.muon import Muon
 
 from model import GPTConfig, GPT
+import monitor
 
 # -----------------------------------------------------------------------------
 # default config values designed to train a gpt2 (124M) on OpenWebText
@@ -348,6 +349,38 @@ while True:
         # get loss as float. note: this is a CPU-GPU sync point
         # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
         lossf = loss.item() * gradient_accumulation_steps
+        
+        if iter_num % 100 == 0: 
+            # Measure Adaptive Worst Case Sharpness from https://proceedings.mlr.press/v202/andriushchenko23a/andriushchenko23a.pdf
+            sharpness_val = monitor.estimate_worstcase_adaptive_sharpness(
+                raw_model, 
+                get_batch, 
+                device, 
+                n_batches=1, 
+                rho=0.05, 
+                adaptive=True
+            )
+            
+            # Estimate sharpness of preconditioned hessian corresponding to the muon implementation (see monitor.py for derivation)
+            muon_eig = monitor.estimate_preconditioned_eigenvalues(
+                raw_model,    
+                optimizer, 
+                get_batch, 
+                device, 
+                n_iter=30,    
+                sigma=1e-3    # Perturbation size
+            )
+            
+            print(f"--- Monitor [Iter {iter_num}] ---")
+            print(f"Sharpness: {sharpness_val:.4f}")
+            print(f"Muon Top Eigenvalue: {muon_eig:.4f}")
+            
+            if wandb_log:
+                wandb.log({
+                    "monitor/sharpness": sharpness_val,
+                    "monitor/muon_eigenvalue": muon_eig
+                }, commit=False) # commit=False merges this with the main log
+                
         if local_iter_num >= 5: # let the training loop settle a bit
             mfu = raw_model.estimate_mfu(batch_size * gradient_accumulation_steps, dt)
             running_mfu = mfu if running_mfu == -1.0 else 0.9*running_mfu + 0.1*mfu
