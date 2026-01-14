@@ -148,6 +148,10 @@ def parse_args():
     parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--grad_clip", type=float, default=1.0)
 
+
+    parser.add_argument(
+        "--use_sgd", action="store_true", help="Use SGD for everything (no Muon or AdamW)"
+    )
     # Muon Specifics
     parser.add_argument(
         "--use_muon", action="store_true", help="Use Muon optimizer"
@@ -336,8 +340,12 @@ def main():
     )
 
     if not args.use_muon:
-        print("Using AdamW for all parameters.")
-        optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
+        if args.use_sgd:
+            print("Using SGD for all parameters.")
+            optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate)
+        else:
+            print("Using AdamW for all parameters.")
+            optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
 
     if args.compile:
         print("Compiling model...")

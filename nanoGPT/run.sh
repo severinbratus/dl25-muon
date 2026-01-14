@@ -26,4 +26,5 @@ python train.py \
     --out_dir out/muon_test \
     --lr_scale_rule keller-jordan \
     --compute_hessian \
-    --use_muon \
+    # --use_muon \
+    --use_sgd \
