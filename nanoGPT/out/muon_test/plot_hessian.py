@@ -14,6 +14,11 @@ with open(args.data_file, "rb") as f:
     plot_data = pickle.load(f)
 
 
+# filter out to only 125th iteration
+
+indices = [i for i in range(len(plot_data["iter"])) if plot_data["iter"][i] < 120]
+plot_data = {key: [plot_data[key][i] for i in indices] for key in plot_data}
+
 plt.figure(figsize=(12, 6))
 
 # 2 rows, 1 column
@@ -34,8 +39,7 @@ plt.ylabel("Sharpness")
 plt.title("Muon Sharpness vs Iterations")
 plt.grid(True)
 # add a line 2 / learning rate
-lr = 1e-4
-plt.axhline(y=2 / lr, color='green', linestyle='--', label='2 / Learning Rate')
+plt.plot(plot_data["iter"], [2 / lr for lr in plot_data["lr"]], label="2 / Learning Rate", color="green", linestyle="--")
 plt.legend()
 plt.tight_layout()
 

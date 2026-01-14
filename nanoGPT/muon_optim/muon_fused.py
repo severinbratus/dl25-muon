@@ -36,7 +36,7 @@ class Muon(torch.optim.Optimizer):
             lr_scale_rule=lr_scale_rule,
         )
         super().__init__(list(muon_params), defaults)
-
+        self.lr = lr
         # 2. Initialize the internal high-performance AdamW
         self.adamw = None
         if adamw_params is not None:
@@ -62,8 +62,17 @@ class Muon(torch.optim.Optimizer):
 
         return loss
 
+    def set_lr(self, lr):
+        """Sets the learning rate for both Muon and internal AdamW."""
+        self.lr = lr
+        for group in self.param_groups:
+            group["lr"] = lr
+        if self.adamw is not None:
+            for param_group in self.adamw.param_groups:
+                param_group["lr"] = lr
+
     def _step_muon_group(self, group):
-        lr = group["lr"]
+        lr = self.lr
         momentum = group["momentum"]
         nesterov = group["nesterov"]
         ns_steps = group["ns_steps"]

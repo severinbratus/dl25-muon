@@ -24,7 +24,7 @@ python train.py \
     --block_size 256 \
     --device cuda \
     --out_dir out/muon_test \
-    --lr_scale_rule keller-jordan \
+    --lr_scale_rule None \
     --compute_hessian \
-    # --use_muon \
-    --use_sgd \
+    --use_muon \
+    # --use_sgd \

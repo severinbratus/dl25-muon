@@ -140,7 +140,7 @@ def parse_args():
         "--grad_accum_steps", type=int, default=40, help="Gradient accumulation steps"
     )
     parser.add_argument(
-        "--learning_rate", type=float, default=6e-4, help="Max learning rate"
+        "--learning_rate", type=float, default=1e-4, help="Max learning rate"
     )
     parser.add_argument("--max_iters", type=int, default=100, help="Total iterations")
     parser.add_argument("--weight_decay", type=float, default=0.1)
@@ -373,12 +373,17 @@ def main():
         "trace": [],
     }
 
+    lr = 6e-4
+    optimizer.set_lr(lr)
     for iter_num in range(args.max_iters):
         # 1. Update Learning Rate
         # lr = get_lr(iter_num)
-        lr = 1e-4
-        for param_group in optimizer.param_groups:
-            param_group["lr"] = lr
+        if iter_num > 0 and iter_num % 50 == 0:
+            lr *= 0.5
+            optimizer.set_lr(lr)
+        # for param_group in optimizer.param_groups:
+        #     param_group["lr"] = lr
+        # lr *= 0.99  # Simple decay
 
         correct_predictions = 0
         total_predictions = 0
