@@ -10,6 +10,7 @@ import pickle
 
 # Assumes model.py and the NEW muon.py are in the same folder
 from model import GPTConfig, GPT
+from monitor import estimate_worstcase_adaptive_sharpness, estimate_preconditioned_eigenvalues
 
 # Note: Ensure this matches your file structure.
 try:
@@ -150,12 +151,9 @@ def parse_args():
 
 
     parser.add_argument(
-        "--use_sgd", action="store_true", help="Use SGD for everything (no Muon or AdamW)"
+        "--optimizer", type=str, default="muon", choices=["sgd", "adam", "muon"], help="Optimizer to use"
     )
     # Muon Specifics
-    parser.add_argument(
-        "--use_muon", action="store_true", help="Use Muon optimizer"
-    )
     parser.add_argument(
         "--muon_momentum", type=float, default=0.95, help="Momentum for Muon"
     )
@@ -245,10 +243,31 @@ def get_tp(logits, targets):
 def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.save_interval == 0:
+        args.save_interval = args.max_iters - 1
 
     # --- DATASET PATH LOGIC ---
     if args.data_dir is None:
         args.data_dir = os.path.join("data", args.dataset)
+
+    # --- WANDB CONFIG ---
+    WANDB_LOG = True
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    project_name = "dl25-muon"
+    group_name = os.getenv("WANDB_GROUP_NAME") or "general-group"
+    run_name = os.getenv("WANDB_RUN_NAME") or f"run-{timestamp}"
+    wandb_config = {
+        "project": project_name,
+        "group": group_name,
+        "run_name": run_name,
+        **vars(args),
+    }
+    if WANDB_LOG:
+        import wandb
+
+        wandb.init(
+            project=project_name, group=group_name, name=run_name, config=wandb_config
+        )
 
     print(f"Loading data from: {args.data_dir}")
 
@@ -329,23 +348,27 @@ def main():
         "eps": 1e-8,
     }
 
-    optimizer = Muon(
-        muon_params,
-        adamw_params=adamw_params,
-        lr=args.learning_rate,
-        momentum=args.muon_momentum,
-        ns_steps=args.ns_steps,
-        lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
-        adamw_kwargs=adamw_kwargs,
-    )
-
-    if not args.use_muon:
-        if args.use_sgd:
-            print("Using SGD for all parameters.")
-            optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate)
-        else:
-            print("Using AdamW for all parameters.")
-            optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
+    # NOTE: This is muon by default
+    optimizer_arg = args.optimizer
+    if optimizer_arg == "muon":
+        print("Using Muon optimizer for applicable parameters.")
+        optimizer = Muon(
+            muon_params,
+            adamw_params=adamw_params,
+            lr=args.learning_rate,
+            momentum=args.muon_momentum,
+            ns_steps=args.ns_steps,
+            lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
+            adamw_kwargs=adamw_kwargs,
+        )
+    elif optimizer_arg == "sgd":
+        print("Using SGD for all parameters.")
+        optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate)
+    elif optimizer_arg == "adam":
+        print("Using AdamW for all parameters.")
+        optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
+    else:
+        raise ValueError(f"Unknown optimizer: {optimizer_arg}")
 
     if args.compile:
         print("Compiling model...")
@@ -445,15 +468,51 @@ def main():
                 # Compute (Returns tuple: sharpness, trace)
                 sharpness, trace = get_hessian_metrics(model, hx, hy, device)
                 
+           
+                payload = {
+                    "iter": iter_num,
+                    "loss": losses["val"],
+                    "lr": lr,
+                    "sharpness": sharpness,
+                    "trace": trace,
+                }
+                for key in payload:
+                    plot_data[key].append(payload[key])
+                
+                get_batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
+
+                # Measure Adaptive Worst Case Sharpness from https://proceedings.mlr.press/v202/andriushchenko23a/andriushchenko23a.pdf
+                sharpness_adaptive = estimate_worstcase_adaptive_sharpness(
+                    model, 
+                    get_batch_fn, 
+                    device, 
+                    n_batches=1, 
+                    rho=0.05, 
+                    adaptive=True
+                )
+            
+                # Estimate sharpness of preconditioned hessian corresponding to the muon implementation (see monitor.py for derivation)
+                sharpness_muon_preconditioned = estimate_preconditioned_eigenvalues(
+                    model,    
+                    optimizer, 
+                    get_batch_fn, 
+                    device, 
+                    n_iter=30,    
+                    sigma=1e-3    # Perturbation size
+                )
+                payload["sharpness_adaptive"] = sharpness_adaptive
+                payload["sharpness_muon_preconditioned"] = sharpness_muon_preconditioned
+
                 # Restore
                 model.zero_grad(set_to_none=True)
                 args.batch_size = old_batch_size
             
-                plot_data["sharpness"].append(sharpness)
-                plot_data["trace"].append(trace)
-                plot_data["iter"].append(iter_num)
-                plot_data["loss"].append(losses["val"])
-                plot_data["lr"].append(lr)
+                print(f"--- Monitor [Iter {iter_num}] ---")
+                print(f"Adaptive sharpness: {sharpness_adaptive:.4f}")
+                print(f"Muon prec. sharpness: {sharpness_muon_preconditioned:.4f}")
+            
+                if WANDB_LOG:
+                    wandb.log(payload, commit=False) # commit=False merges this with the main log
 
                 with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
                     pickle.dump(plot_data, f)
@@ -476,6 +535,9 @@ def main():
                 ckpt_path = os.path.join(args.out_dir, f"ckpt_{iter_num}.pt")
                 print(f"Saving checkpoint to {ckpt_path}")
                 torch.save(checkpoint, ckpt_path)
+
+    if WANDB_LOG:
+        wandb.finish() # type: ignore
 
 
 if __name__ == "__main__":
