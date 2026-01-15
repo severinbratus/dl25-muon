@@ -25,6 +25,5 @@ python train.py \
     --device cuda \
     --out_dir out/muon_test \
     --lr_scale_rule None \
-    --compute_hessian \
     --use_muon \
-    # --use_sgd \
+    --compute_hessian \

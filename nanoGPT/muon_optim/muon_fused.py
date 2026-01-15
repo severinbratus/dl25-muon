@@ -1,18 +1,96 @@
 import torch
-from torch.optim import Optimizer
-from torch.optim import AdamW
-
-
-import torch
 import math
+from torch.optim import Optimizer
+import matplotlib.pyplot as plt
+
+# Global list to store metrics
+points = []
 
 
-class Muon(torch.optim.Optimizer):
+class LivePlotter:
+    """
+    Manages the matplotlib figure for live updates.
+    """
+
+    def __init__(self):
+        plt.ion()  # Turn on interactive mode
+        self.fig, self.axs = plt.subplots(3, 1, figsize=(8, 12))
+        self.fig.tight_layout(pad=3.0)
+
+    def update_plot(self):
+        if len(points) == 0:
+            return
+
+        # ffilter out points where cond > 2000
+        filtered_points = [(c, f) for c, f in points if c < 500]
+        if len(filtered_points) == 0:
+            return
+        conds, frobs = zip(*filtered_points)
+        frames = list(range(len(conds)))
+
+        # Clear axes
+        for ax in self.axs:
+            ax.clear()
+
+        # Plot 1: Condition Number over Time
+        self.axs[0].scatter(frames, conds, color="blue")
+        self.axs[0].set_title("Condition Number over Time")
+        self.axs[0].set_ylabel("Condition Number")
+        self.axs[0].set_xlabel("Step")
+
+        # Plot 2: Frobenius Norm Difference over Time
+        self.axs[1].scatter(frames, frobs, color="orange")
+        self.axs[1].set_title("Frobenius Norm Difference (Ortho - Original)")
+        self.axs[1].set_ylabel("Norm Diff")
+        self.axs[1].set_xlabel("Step")
+
+        # Plot 3: Condition Number vs Frobenius Norm
+        self.axs[2].scatter(frobs, conds, color="green", alpha=0.6)
+        self.axs[2].set_title("Condition Number vs Frobenius Norm Diff")
+        self.axs[2].set_ylabel("Condition Number")
+        self.axs[2].set_xlabel("Norm Diff")
+
+        # Redraw
+        self.fig.canvas.draw()
+        self.fig.canvas.flush_events()
+        # Small pause to allow GUI to update
+        plt.pause(0.001)
+
+
+def newton_schulz(G, steps=5, eps=1e-7):
+    """
+    Newton-Schulz iteration to compute the sign of a matrix.
+    optimized with 'bfloat16' and specific coefficients.
+    """
+    a, b, c = (3.4445, -4.7750, 2.0315)
+
+    # Check for bfloat16 support, fallback to float32 if needed
+    if G.device.type == "cpu":
+        X = G.float()
+    else:
+        X = G.bfloat16()
+
+    # Normalize to ensure spectral radius < 1 to guarantee convergence
+    X /= X.norm() + eps
+
+    # Transpose if tall to ensure we compute the smaller Gram matrix
+    if G.size(0) > G.size(1):
+        X = X.T
+
+    for _ in range(steps):
+        A = X @ X.T
+        B = b * A + c * A @ A
+        X = a * X + B @ X
+
+    if G.size(0) > G.size(1):
+        X = X.T
+
+    return X.to(G.dtype)
+
+
+class Muon(Optimizer):
     """
     Muon - MomentUm Orthogonalized over Newton-schulz
-
-    This class handles 'muon_params' using the Newton-Schulz orthogonalization
-    and delegates 'adamw_params' to an internal torch.optim.AdamW (fused=True).
     """
 
     def __init__(
@@ -23,11 +101,11 @@ class Muon(torch.optim.Optimizer):
         momentum=0.95,
         nesterov=True,
         ns_steps=5,
-        lr_scale_rule="keller-jordan",  # Options: None, 'keller-jordan', 'moonshot'
+        lr_scale_rule="keller-jordan",
+        plot_every=0,  # New: Update plot every N steps
         adamw_kwargs={},
         **extra_adamw_kwargs,
     ):
-        # 1. Initialize the internal Muon groups
         defaults = dict(
             lr=lr,
             momentum=momentum,
@@ -37,7 +115,13 @@ class Muon(torch.optim.Optimizer):
         )
         super().__init__(list(muon_params), defaults)
         self.lr = lr
-        # 2. Initialize the internal high-performance AdamW
+
+        # Plotting setup
+        self.plot_every = plot_every
+        self.steps_taken = 0
+        self.plotter = LivePlotter() if plot_every > 0 else None
+
+        # Internal AdamW
         self.adamw = None
         if adamw_params is not None:
             self.adamw = torch.optim.AdamW(
@@ -48,7 +132,6 @@ class Muon(torch.optim.Optimizer):
             )
 
     def step(self, closure=None):
-        """Performs a single optimization step."""
         loss = None
         if closure is not None:
             with torch.enable_grad():
@@ -60,16 +143,12 @@ class Muon(torch.optim.Optimizer):
         if self.adamw is not None:
             self.adamw.step()
 
-        return loss
+        # Update Plot logic
+        self.steps_taken += 1
+        if self.plotter and self.steps_taken % self.plot_every == 0:
+            self.plotter.update_plot()
 
-    def set_lr(self, lr):
-        """Sets the learning rate for both Muon and internal AdamW."""
-        self.lr = lr
-        for group in self.param_groups:
-            group["lr"] = lr
-        if self.adamw is not None:
-            for param_group in self.adamw.param_groups:
-                param_group["lr"] = lr
+        return loss
 
     def _step_muon_group(self, group):
         lr = self.lr
@@ -95,69 +174,52 @@ class Muon(torch.optim.Optimizer):
                 g = buf
 
             if g.ndim > 2:
-                # Flatten [Co, Ci, H, W] -> [Co, Ci*H*W]
                 g_flat = g.view(g.size(0), -1)
             else:
                 g_flat = g
 
-            # 3. Orthogonalization (Newton-Schulz)
+            # Orthogonalization
             g_ortho = newton_schulz(g_flat, steps=ns_steps)
 
-            # 4. Scale Rule (Calculated on the flattened matrix shape)
+            if self.plotter:
+                # --- METRICS LOGGING ---
+                # Calculate metrics for plotting (Condition # and Frobenius Norm Diff)
+                # Only do this calculation if we are going to plot soon to save perf,
+                # or do it every step if you want high resolution history.
+                # Here we do it every step:
+                try:
+                    # Cond can be slow, maybe wrap in torch.no_grad
+                    with torch.no_grad():
+                        # converting to float32 for stability in cond calc
+                        cond_val = torch.linalg.cond(g_ortho.float()).item()
+                        frob_val = torch.norm(g_ortho - g_flat, p="fro").item()
+                        points.append((cond_val, frob_val))
+                except Exception:
+                    pass  # Singular matrix or other error
+                # -----------------------
+
+            # Scale Rule
             scale_factor = 1.0
             if scale_rule == "keller-jordan":
-                # Scale by aspect ratio
                 scale_factor = max(1.0, math.sqrt(g_flat.size(0) / g_flat.size(1)))
             elif scale_rule == "moonshot":
-                # Scale by sqrt of dimensions
                 scale_factor = math.sqrt(max(g_flat.size(0), g_flat.size(1)))
 
-            # 5. Restore shape and Apply
+            # Restore shape and Apply
             if g.ndim > 2:
                 g_ortho = g_ortho.view_as(g)
 
             p.data.add_(g_ortho, alpha=-lr * scale_factor)
 
     def zero_grad(self, set_to_none=True):
-        """Clears gradients for both Muon and the internal AdamW."""
         super().zero_grad(set_to_none=set_to_none)
         if self.adamw is not None:
             self.adamw.zero_grad(set_to_none=set_to_none)
 
-    def state_dict(self):
-        """Merges Muon state and internal AdamW state."""
-        muon_state = super().state_dict()
+    def set_lr(self, lr):
+        self.lr = lr
+        for group in self.param_groups:
+            group["lr"] = lr
         if self.adamw is not None:
-            muon_state["internal_adamw_state"] = self.adamw.state_dict()
-        return muon_state
-
-    def load_state_dict(self, state_dict):
-        """Loads state for both."""
-        if "internal_adamw_state" in state_dict and self.adamw is not None:
-            self.adamw.load_state_dict(state_dict.pop("internal_adamw_state"))
-        super().load_state_dict(state_dict)
-
-
-def newton_schulz(G, steps=5, eps=1e-7):
-    """
-    Newton-Schulz iteration to compute the sign of a matrix.
-    optimized with 'bfloat16' and specific coefficients.
-    """
-    a, b, c = (3.4445, -4.7750, 2.0315)
-    X = G.bfloat16()
-    # Normalize to ensure spectral radius < 1 to guarantee convergence
-    X /= X.norm() + eps
-
-    # Transpose if tall to ensure we compute the smaller Gram matrix
-    if G.size(0) > G.size(1):
-        X = X.T
-
-    for _ in range(steps):
-        A = X @ X.T
-        B = b * A + c * A @ A
-        X = a * X + B @ X
-
-    if G.size(0) > G.size(1):
-        X = X.T
-
-    return X.to(G.dtype)
+            for param_group in self.adamw.param_groups:
+                param_group["lr"] = lr
