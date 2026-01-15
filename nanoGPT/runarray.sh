@@ -20,8 +20,8 @@ if [ -z "$CONFIG_LINE" ]; then
 fi
 
 # Optional: make W&B grouping consistent
-export WANDB_PROJECT="your_project"
-export WANDB_RUN_GROUP="sweep_2026-01-15"
+export WANDB_PROJECT="dl25-muon"
+export WANDB_RUN_GROUP="sweep_2026-01-16"
 export WANDB_NAME="A${SLURM_ARRAY_JOB_ID}_T${SLURM_ARRAY_TASK_ID}"
 
 python train.py \

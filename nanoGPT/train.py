@@ -157,6 +157,7 @@ def parse_args():
     parser.add_argument(
         "--muon_momentum", type=float, default=0.95, help="Momentum for Muon"
     )
+    # NOTE: --muon_momentum also used for baseline optimizers
     parser.add_argument(
         "--ns_steps", type=int, default=5, help="Newton-Schulz iterations"
     )
@@ -360,8 +361,19 @@ def main():
     }
 
     # NOTE: This is muon by default
-    optimizer_arg = args.optimizer
-    if optimizer_arg == "muon":
+    optarg = args.optimizer
+
+    print(f"Using main optimizer: {optarg}")
+    if optarg in ["muon", "baseline_b", "baseline_c"]:
+        # Note: baselines B and C are implemented as Muon
+        kwargs = {}
+        if optarg == "baseline_b":
+            # Normalize grad, do not Orthoganalize
+            kwargs["ns_steps"] = 0
+        if optarg == "baseline_c":
+            # Orthogonalize, then re-scale
+            kwargs["lr_scale_rule"] = "original-norm"
+
         print("Using Muon optimizer for applicable parameters.")
         optimizer = Muon(
             muon_params,
@@ -371,15 +383,21 @@ def main():
             ns_steps=args.ns_steps,
             lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
             adamw_kwargs=adamw_kwargs,
+            **kwargs,
         )
-    elif optimizer_arg == "sgd":
-        print("Using SGD for all parameters.")
+    elif optarg == "baseline_a":
+        # SDG + momentum
+        optimizer = torch.optim.SGD(
+            model.parameters(),
+            lr=args.learning_rate,
+            momentum=args.muon_momentum,
+        )
+    elif optarg == "sgd":
         optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate)
-    elif optimizer_arg == "adam":
-        print("Using AdamW for all parameters.")
+    elif optarg == "adam":
         optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
     else:
-        raise ValueError(f"Unknown optimizer: {optimizer_arg}")
+        raise ValueError(f"Unknown optimizer: {optarg}")
 
     if args.compile:
         print("Compiling model...")

@@ -33,29 +33,46 @@ from typing import Dict, Iterable, List, Tuple
 # -----------------------
 
 # Learning rates
-LR_RANGE: List[float] = [3e-4, 1e-4]
+LR_RANGE: List[float] = [
+    1e-2,
+    # 3e-3,
+    1e-3,
+    # 3e-4,
+    1e-4,
+    # 3e-5,
+    1e-5,
+    # 3e-6,
+    1e-6
+]
+
 
 # Batch sizes
-BSIZE_RANGE: List[int] = [12, 24]
+BSIZE_RANGE: List[int] = [12]
+# BSIZE_RANGE: List[int] = [6, 12]
 
 # How many repeated samples (e.g., different seeds) per config
-N_SAMPLE_TIMES: int = 3
+N_SAMPLE_TIMES: int = 1
 SEEDS: List[int] = list(range(N_SAMPLE_TIMES))
 
 # Optimizers
-OPTIMIZERS: List[str] = ["baseline", "adam", "muon"]
-
-# Baseline optimizer hyperparams
-BASE_A_RANGE: List[float] = [0.1, 0.2]
+OPTIMIZERS: List[str] = [
+    "baseline_a",
+    "baseline_b",
+    "baseline_c",
+    "adam",
+    "muon"
+]
 
 # Muon optimizer hyperparams
-MU_RANGE: List[float] = [0.01, 0.05, 0.1]
+MU_RANGE: List[float] = [0.95]
+# Baseline optimizer hyperparams same as Muon
 
-# Adam "standard" hyperparams (fixed, but you can make them lists if you want a grid)
+# Adam "standard" hyperparams (fixed)
 ADAM_BETA1: float = 0.9
 ADAM_BETA2: float = 0.999
 ADAM_EPS: float = 1e-8
 ADAM_WEIGHT_DECAY: float = 0.0  # change if you use AdamW semantics
+
 
 
 # -----------------------
@@ -90,9 +107,9 @@ def to_cli_tokens(args: Dict[str, object]) -> List[str]:
 # Hyperparam combos per optimizer
 # -----------------------
 
-def baseline_hparam_combos() -> Iterable[Dict[str, object]]:
-    for base_a in BASE_A_RANGE:
-        yield {"base_a": base_a}
+# def baseline_hparam_combos() -> Iterable[Dict[str, object]]:
+#     for mu in MU_RANGE:
+#         yield {"mu": mu}
 
 
 def adam_hparam_combos() -> Iterable[Dict[str, object]]:
@@ -107,12 +124,12 @@ def adam_hparam_combos() -> Iterable[Dict[str, object]]:
 
 def muon_hparam_combos() -> Iterable[Dict[str, object]]:
     for mu in MU_RANGE:
-        yield {"mu": mu}
+        yield {"muon_momentum": mu}
 
 
 def hparam_combos_for(optimizer: str) -> Iterable[Dict[str, object]]:
-    if optimizer == "baseline":
-        return baseline_hparam_combos()
+    if "baseline" in optimizer:
+        return muon_hparam_combos()
     if optimizer == "adam":
         return adam_hparam_combos()
     if optimizer == "muon":
@@ -129,17 +146,16 @@ def generate_runs() -> Iterable[Dict[str, object]]:
     Yield argument dictionaries for each run.
     Keys should match your train.py argparse names.
     """
-    for lr, batch_size, optimizer in product(LR_RANGE, BSIZE_RANGE, OPTIMIZERS):
+    for optimizer, batch_size, lr in product(OPTIMIZERS, BSIZE_RANGE, LR_RANGE):
         for hps in hparam_combos_for(optimizer):
             for seed in SEEDS:
                 args: Dict[str, object] = {
+                    "optimizer": optimizer,
                     "batch_size": batch_size,
                     "lr": lr,
-                    "optimizer": optimizer,
                     **hps,
                     "seed": seed,
                 }
-                # args.update(hps)
 
                 # Add a stable run_id derived from config (including seed)
                 kv = [(k, fmt_value(v)) for k, v in args.items()]
@@ -160,7 +176,8 @@ def write_manifest(path: Path) -> int:
 
 
 def main() -> None:
-    out = Path("manifest.tsv")
+    FNAME = "./manifests/lr_search.tsv"
+    out = Path(FNAME)
     n = write_manifest(out)
     print(f"Wrote {n} runs to {out.resolve()}")
 
