@@ -3,6 +3,8 @@ import copy
 import math
 from functools import partial
 
+from muon_optim.muon import newton_schulz
+
 # The worst case sharpness measure uses the AutoPGD algorithm and is an implementation
 # adapted from https://github.com/tml-epfl/sharpness-vs-generalization/blob/main/sharpness.py 
 
@@ -200,9 +202,11 @@ def estimate_worstcase_adaptive_sharpness(model, get_batch_fn, device, n_batches
 def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, n_iter=10, sigma=1e-3, epsilon=1e-6):
     """
     Efficiently estimates the top eigenvalue of M^{-1}H using Finite Difference HVP.
+    Returns float or None.
     """
     # Setup Phase
     with torch.no_grad():
+        param_name_lookup = {id(p): name for name, p in model.named_parameters()}
         M_factors = {}
         muon_params = []
         
@@ -220,15 +224,16 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
                 G_t = state['momentum_buffer']
                 
                 # Newton-Schulz for O_t
-                O_t = G_t.bfloat16()
-                O_t /= (O_t.norm() + 1e-7)
-                if O_t.shape[0] > O_t.shape[1]: O_t = O_t.T
-                for _ in range(5):
-                    A = O_t @ O_t.T
-                    B = -4.7750 * A + 2.0315 * A @ A
-                    O_t = 3.4445 * O_t + B @ O_t
-                if G_t.shape[0] > G_t.shape[1]: O_t = O_t.T
-                O_t = O_t.type_as(G_t)
+                # O_t = G_t.bfloat16()
+                # O_t /= (O_t.norm() + 1e-7)
+                # if O_t.shape[0] > O_t.shape[1]: O_t = O_t.T
+                # for _ in range(5):
+                #     A = O_t @ O_t.T
+                #     B = -4.7750 * A + 2.0315 * A @ A
+                #     O_t = 3.4445 * O_t + B @ O_t
+                # if G_t.shape[0] > G_t.shape[1]: O_t = O_t.T
+                # O_t = O_t.type_as(G_t)
+                O_t = newton_schulz(G_t)
 
                 # Construct M
                 R, C = G_t.shape
@@ -236,16 +241,20 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
                 else:     M = G_t @ O_t.T  # Wide
                 
                 # Factorize M
-                M_reg = M + torch.eye(M.size(0), device=device, dtype=M.dtype) * epsilon
-                try:
-                    L = torch.linalg.cholesky(M_reg.float())
+                I = torch.eye(M.size(0), device=device, dtype=M.dtype)
+                M = 0.5 * (M + M.T)  # enforce symmetry
+                M_reg = M + I * epsilon
+                L, info = torch.linalg.cholesky_ex(M_reg.float())
+                if info == 0:
                     M_factors[p] = L.to(p.dtype)
                     muon_params.append(p)
-                except RuntimeError:
-                    pass 
+                else:
+                    p_name = param_name_lookup.get(id(p), f"shape {p.shape}")
+                    print(f"WARN: Cholesky failed for parameter {p_name}, skipping...")
+                    # print(f"      {type(e).__name__}: {e}") 
 
         if not muon_params:
-            return 0.0
+            return None
 
         # Initialize v
         v = {p: torch.randn_like(p) for p in muon_params}
@@ -254,7 +263,7 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
 
     # Iteration Loop 
     X, Y = get_batch_fn('train')
-    eigenvalue = 0.0
+    eigenvalue = None
     
     was_training = model.training
     model.eval() 

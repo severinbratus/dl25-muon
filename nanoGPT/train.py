@@ -512,7 +512,7 @@ def main():
                 print(f"Muon prec. sharpness: {sharpness_muon_preconditioned:.4f}")
             
                 if WANDB_LOG:
-                    wandb.log(payload, commit=False) # commit=False merges this with the main log
+                    wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
 
                 with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
                     pickle.dump(plot_data, f)
