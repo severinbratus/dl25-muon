@@ -101,8 +101,8 @@ class Muon(Optimizer):
         momentum=0.95,
         nesterov=True,
         ns_steps=5,
-        lr_scale_rule="keller-jordan",
-        plot_every=0,  # New: Update plot every N steps
+        lr_scale_rule="keller-jordan",  # Options: None, 'keller-jordan', 'moonshot', 'original-norm'
+        plot_every=0,
         adamw_kwargs={},
         **extra_adamw_kwargs,
     ):
@@ -204,6 +204,12 @@ class Muon(Optimizer):
                 scale_factor = max(1.0, math.sqrt(g_flat.size(0) / g_flat.size(1)))
             elif scale_rule == "moonshot":
                 scale_factor = math.sqrt(max(g_flat.size(0), g_flat.size(1)))
+            elif scale_rule == "original-norm":
+                # Scale to match original norm
+                orig_norm = g_flat.norm()
+                ortho_norm = g_ortho.norm()
+                if ortho_norm > 0:
+                    scale_factor = orig_norm / ortho_norm
 
             # Restore shape and Apply
             if g.ndim > 2:
