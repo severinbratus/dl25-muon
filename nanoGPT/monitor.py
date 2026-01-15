@@ -216,7 +216,9 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
             if not is_muon_group: continue
 
             for p in group['params']:
-                if p.grad is None or p.ndim < 2: continue
+                if p.grad is None or p.ndim < 2:
+                    print (f"WARN: skipping param.", "p.grad is None" if p.grad is None else f"p.ndim={p.ndim}<2")
+                    continue
                 
                 state = optimizer.state[p]
                 if 'momentum_buffer' not in state: continue
@@ -254,6 +256,7 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
                     # print(f"      {type(e).__name__}: {e}") 
 
         if not muon_params:
+            print("WARN: No Muon parameters found for precond sharpness estimation.")
             return None
 
         # Initialize v

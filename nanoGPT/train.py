@@ -177,6 +177,17 @@ def parse_args():
         action="store_true",
         help="Compute Hessian sharpness during eval",
     )
+    parser.add_argument(
+        "--compute_hessian_precond",
+        action="store_true",
+        help="Compute Hessian precond sharpness during eval",
+    )
+    parser.add_argument(
+        "--compute_hessian_adaptive",
+        action="store_true",
+        help="Compute Hessian adaptive sharpness during eval",
+    )
+
 
     # System
     parser.add_argument(
@@ -468,6 +479,7 @@ def main():
                 # Compute (Returns tuple: sharpness, trace)
                 sharpness, trace = get_hessian_metrics(model, hx, hy, device)
                 
+                get_batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
            
                 payload = {
                     "iter": iter_num,
@@ -479,37 +491,35 @@ def main():
                 for key in payload:
                     plot_data[key].append(payload[key])
                 
-                get_batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
-
-                # Measure Adaptive Worst Case Sharpness from https://proceedings.mlr.press/v202/andriushchenko23a/andriushchenko23a.pdf
-                sharpness_adaptive = estimate_worstcase_adaptive_sharpness(
-                    model, 
-                    get_batch_fn, 
-                    device, 
-                    n_batches=1, 
-                    rho=0.05, 
-                    adaptive=True
-                )
-            
-                # Estimate sharpness of preconditioned hessian corresponding to the muon implementation (see monitor.py for derivation)
-                sharpness_muon_preconditioned = estimate_preconditioned_eigenvalues(
-                    model,    
-                    optimizer, 
-                    get_batch_fn, 
-                    device, 
-                    n_iter=30,    
-                    sigma=1e-3    # Perturbation size
-                )
-                payload["sharpness_adaptive"] = sharpness_adaptive
-                payload["sharpness_muon_preconditioned"] = sharpness_muon_preconditioned
+                if args.compute_hessian_adaptive:
+                    # Measure Adaptive Worst Case Sharpness from https://proceedings.mlr.press/v202/andriushchenko23a/andriushchenko23a.pdf
+                    sharpness_adaptive = estimate_worstcase_adaptive_sharpness(
+                        model, 
+                        get_batch_fn, 
+                        device, 
+                        n_batches=1, 
+                        rho=0.05, 
+                        adaptive=True
+                    )
+                    payload["sharpness_adaptive"] = sharpness_adaptive
+                    print(f"Adaptive sharpness: {sharpness_adaptive:.4f}")
+                
+                if args.compute_hessian_precond:
+                    # Estimate sharpness of preconditioned hessian corresponding to the muon implementation (see monitor.py for derivation)
+                    sharpness_muon_precond = estimate_preconditioned_eigenvalues(
+                        model,    
+                        optimizer, 
+                        get_batch_fn, 
+                        device, 
+                        n_iter=30,    
+                        sigma=2e-3    # Perturbation size
+                    )
+                    payload["sharpness_muon_precond"] = sharpness_muon_precond
+                    print(f"Muon prec. sharpness: {sharpness_muon_precond}")
 
                 # Restore
                 model.zero_grad(set_to_none=True)
                 args.batch_size = old_batch_size
-            
-                print(f"--- Monitor [Iter {iter_num}] ---")
-                print(f"Adaptive sharpness: {sharpness_adaptive:.4f}")
-                print(f"Muon prec. sharpness: {sharpness_muon_preconditioned:.4f}")
             
                 if WANDB_LOG:
                     wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
