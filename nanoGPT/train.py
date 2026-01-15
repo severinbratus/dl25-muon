@@ -151,7 +151,9 @@ def parse_args():
 
 
     parser.add_argument(
-        "--optimizer", type=str, default="muon", choices=["sgd", "adam", "muon"], help="Optimizer to use"
+        "--optimizer", type=str, default="muon",
+        choices=["sgd", "adam", "muon", "baseline_a", "baseline_b", "baseline_c"],
+        help="Optimizer to use"
     )
     # Muon Specifics
     parser.add_argument(
@@ -201,6 +203,7 @@ def parse_args():
         choices=["float32", "bfloat16", "float16"],
     )
     parser.add_argument("--compile", action="store_true", help="Use torch.compile")
+    parser.add_argument("--run_id", action="store_true", help="Run ID")
 
     return parser.parse_args()
 
@@ -252,11 +255,20 @@ def get_tp(logits, targets):
     return correct.sum()
 
 
+def set_lr(optimizer, lr):
+    try:
+        optimizer.set_lr(lr)
+    except AttributeError:
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = lr
+
+
 def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
     if args.save_interval == 0:
         args.save_interval = args.max_iters - 1
+    RUN_ID = args.run_id if args.run_id else time.strftime("%Y%m%d-%H%M%S")
 
     # --- DATASET PATH LOGIC ---
     if args.data_dir is None:
@@ -426,13 +438,13 @@ def main():
     }
 
     lr = 6e-4
-    optimizer.set_lr(lr)
+    set_lr(optimizer, lr)
     for iter_num in range(args.max_iters):
         # 1. Update Learning Rate
         # lr = get_lr(iter_num)
         if iter_num > 0 and iter_num % 50 == 0:
             lr *= 0.5
-            optimizer.set_lr(lr)
+            set_lr(optimizer, lr)
         # for param_group in optimizer.param_groups:
         #     param_group["lr"] = lr
         # lr *= 0.99  # Simple decay
@@ -542,7 +554,7 @@ def main():
                 if WANDB_LOG:
                     wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
 
-                with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
+                with open(os.path.join(args.out_dir, "hessian_metrics_{RUN_ID}.pkl"), "wb") as f:
                     pickle.dump(plot_data, f)
 
 
