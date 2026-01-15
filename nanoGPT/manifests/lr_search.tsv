@@ -1,0 +1,25 @@
+--optimizer=baseline_a	--batch_size=12	--lr=0.01	--muon_momentum=0.95	--seed=0	--run_id=4977f2fc03
+--optimizer=baseline_a	--batch_size=12	--lr=0.001	--muon_momentum=0.95	--seed=0	--run_id=79f9d8e549
+--optimizer=baseline_a	--batch_size=12	--lr=0.0001	--muon_momentum=0.95	--seed=0	--run_id=be602756a7
+--optimizer=baseline_a	--batch_size=12	--lr=1e-05	--muon_momentum=0.95	--seed=0	--run_id=a8e0add0c4
+--optimizer=baseline_a	--batch_size=12	--lr=1e-06	--muon_momentum=0.95	--seed=0	--run_id=0320e9eb46
+--optimizer=baseline_b	--batch_size=12	--lr=0.01	--muon_momentum=0.95	--seed=0	--run_id=e40a7e2602
+--optimizer=baseline_b	--batch_size=12	--lr=0.001	--muon_momentum=0.95	--seed=0	--run_id=216fdb2deb
+--optimizer=baseline_b	--batch_size=12	--lr=0.0001	--muon_momentum=0.95	--seed=0	--run_id=a929d3aba6
+--optimizer=baseline_b	--batch_size=12	--lr=1e-05	--muon_momentum=0.95	--seed=0	--run_id=129df09187
+--optimizer=baseline_b	--batch_size=12	--lr=1e-06	--muon_momentum=0.95	--seed=0	--run_id=91ccd38178
+--optimizer=baseline_c	--batch_size=12	--lr=0.01	--muon_momentum=0.95	--seed=0	--run_id=1372665624
+--optimizer=baseline_c	--batch_size=12	--lr=0.001	--muon_momentum=0.95	--seed=0	--run_id=d4f10faf5e
+--optimizer=baseline_c	--batch_size=12	--lr=0.0001	--muon_momentum=0.95	--seed=0	--run_id=f5d871eb01
+--optimizer=baseline_c	--batch_size=12	--lr=1e-05	--muon_momentum=0.95	--seed=0	--run_id=cdae310ddf
+--optimizer=baseline_c	--batch_size=12	--lr=1e-06	--muon_momentum=0.95	--seed=0	--run_id=585d971bf4
+--optimizer=adam	--batch_size=12	--lr=0.01	--beta1=0.9	--beta2=0.999	--eps=1e-08	--weight_decay=0	--seed=0	--run_id=6ae5cfbdd1
+--optimizer=adam	--batch_size=12	--lr=0.001	--beta1=0.9	--beta2=0.999	--eps=1e-08	--weight_decay=0	--seed=0	--run_id=5085476afb
+--optimizer=adam	--batch_size=12	--lr=0.0001	--beta1=0.9	--beta2=0.999	--eps=1e-08	--weight_decay=0	--seed=0	--run_id=63b09e91b8
+--optimizer=adam	--batch_size=12	--lr=1e-05	--beta1=0.9	--beta2=0.999	--eps=1e-08	--weight_decay=0	--seed=0	--run_id=9df84d3483
+--optimizer=adam	--batch_size=12	--lr=1e-06	--beta1=0.9	--beta2=0.999	--eps=1e-08	--weight_decay=0	--seed=0	--run_id=b28c77b1f3
+--optimizer=muon	--batch_size=12	--lr=0.01	--muon_momentum=0.95	--seed=0	--run_id=af2c174335
+--optimizer=muon	--batch_size=12	--lr=0.001	--muon_momentum=0.95	--seed=0	--run_id=727e16d25b
+--optimizer=muon	--batch_size=12	--lr=0.0001	--muon_momentum=0.95	--seed=0	--run_id=fecd6d9bdb
+--optimizer=muon	--batch_size=12	--lr=1e-05	--muon_momentum=0.95	--seed=0	--run_id=18236706d8
+--optimizer=muon	--batch_size=12	--lr=1e-06	--muon_momentum=0.95	--seed=0	--run_id=6b0773826b
