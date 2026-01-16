@@ -152,7 +152,7 @@ def generate_runs() -> Iterable[Dict[str, object]]:
                 args: Dict[str, object] = {
                     "optimizer": optimizer,
                     "batch_size": batch_size,
-                    "lr": lr,
+                    "learning_rate": lr,
                     **hps,
                     "seed": seed,
                 }
