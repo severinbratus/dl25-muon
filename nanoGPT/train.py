@@ -334,9 +334,9 @@ def main():
 
             # CONDITION: Must be 2D and NOT an embedding to use Muon
             if p.ndim >= 2 and not is_embedding:
-                muon_params.append(p)
+                muon_params.append((name, p))
             else:
-                adam_params.append(p)
+                adam_params.append((name, p))
 
     print(f"Muon params: {len(muon_params)} tensors")
     print(f"Adam params: {len(adam_params)} tensors")
