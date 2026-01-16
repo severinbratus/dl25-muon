@@ -196,6 +196,7 @@ def parse_args():
     parser.add_argument(
         "--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu"
     )
+    parser.add_argument("--run_id", type=str, default=None, help="Run ID")
     parser.add_argument(
         "--dtype",
         type=str,
@@ -203,7 +204,6 @@ def parse_args():
         choices=["float32", "bfloat16", "float16"],
     )
     parser.add_argument("--compile", action="store_true", help="Use torch.compile")
-    parser.add_argument("--run_id", action="store_true", help="Run ID")
 
     return parser.parse_args()
 
