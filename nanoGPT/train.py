@@ -207,6 +207,9 @@ def parse_args():
     # Experiment
     parser.add_argument("--run_id", type=str, default=None, help="Run ID")
     parser.add_argument("--seed", type=int, default=None, help="Seed")
+    parser.add_argument(
+        "--use_wandb", action="store_true", help="Use Weights & Biases logging"
+    )
 
     return parser.parse_args()
 
@@ -278,7 +281,7 @@ def main():
         args.data_dir = os.path.join("data", args.dataset)
 
     # --- WANDB CONFIG ---
-    WANDB_LOG = True
+    WANDB_LOG = args.use_wandb
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     project_name = "dl25-muon"
     group_name = os.getenv("WANDB_GROUP_NAME") or "general-group"
