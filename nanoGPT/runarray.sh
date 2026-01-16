@@ -24,12 +24,18 @@ export WANDB_PROJECT="dl25-muon"
 export WANDB_RUN_GROUP="sweep_2026-01-16"
 export WANDB_NAME="A${SLURM_ARRAY_JOB_ID}_T${SLURM_ARRAY_TASK_ID}"
 
+echo "$CONFIG_LINE"
+
 python train.py \
   --dataset=shakespeare_char \
-  --compile=False \
-  --eval_iters=20 \
-  --log_interval=10 \
-  --max_iters=100 \
-  --block_size=256 \
-  --device=cuda \
+  --compile \
+  --log_interval 1 \
+  --eval_interval 5 \
+  --eval_iters 20 \
+  --max_iters 200 \
+  --block_size 256 \
+  --device cuda \
+  --out_dir out/muon_test \
+  --lr_scale_rule None \
+  --compute_hessian \
   $CONFIG_LINE
