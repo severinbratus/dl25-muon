@@ -73,7 +73,6 @@ def parse_args():
         "--learning_rate", type=float, default=1e-4, help="Max learning rate"
     )
     parser.add_argument("--max_iters", type=int, default=100, help="Total iterations")
-    parser.add_argument("--weight_decay", type=float, default=1e-5)
     parser.add_argument("--beta1", type=float, default=0.9)
     parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--grad_clip", type=float, default=1.0)
@@ -81,7 +80,7 @@ def parse_args():
     parser.add_argument(
         "--use_sgd",
         action="store_true",
-        help="Use SGD for everything (no Muon or AdamW)",
+        help="Use SGD for everything (no Muon or Adam)",
     )
     # Muon Specifics
     parser.add_argument("--use_muon", action="store_true", help="Use Muon optimizer")
@@ -326,37 +325,36 @@ def main():
     # --- OPTIMIZER SETUP ---
     print("Configuring Optimizer...")
     muon_params = []
-    adamw_params = []
+    adam_params = []
 
     for name, p in model.named_parameters():
         if p.requires_grad:
-            # FILTER: Embeddings and Output Head (tied) must go to AdamW
+            # FILTER: Embeddings and Output Head (tied) must go to Adam
             is_embedding = any(k in name for k in ["wte", "wpe", "embed"])
 
             # CONDITION: Must be 2D and NOT an embedding to use Muon
             if p.ndim >= 2 and not is_embedding:
                 muon_params.append(p)
             else:
-                adamw_params.append(p)
+                adam_params.append(p)
 
     print(f"Muon params: {len(muon_params)} tensors")
-    print(f"AdamW params: {len(adamw_params)} tensors")
+    print(f"Adam params: {len(adam_params)} tensors")
 
-    adamw_kwargs = {
+    adam_kwargs = {
         "lr": args.learning_rate,
         "betas": (args.beta1, args.beta2),
-        "weight_decay": args.weight_decay,
         "eps": 1e-8,
     }
 
     optimizer = Muon(
         muon_params,
-        adamw_params=adamw_params,
+        adam_params=adam_params,
         lr=args.learning_rate,
         momentum=args.muon_momentum,
         ns_steps=args.ns_steps,
         lr_scale_rule=args.lr_scale_rule if args.lr_scale_rule != "None" else None,
-        adamw_kwargs=adamw_kwargs,
+        adam_kwargs=adam_kwargs,
     )
 
     if not args.use_muon:
@@ -364,8 +362,8 @@ def main():
             print("Using SGD for all parameters.")
             optimizer = torch.optim.SGD(model.parameters(), lr=args.learning_rate)
         else:
-            print("Using AdamW for all parameters.")
-            optimizer = torch.optim.AdamW(model.parameters(), **adamw_kwargs)
+            print("Using Adam for all parameters.")
+            optimizer = torch.optim.Adam(model.parameters(), **adam_kwargs)
 
     if args.compile:
         print("Compiling model...")

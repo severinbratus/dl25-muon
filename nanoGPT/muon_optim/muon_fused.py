@@ -96,15 +96,15 @@ class Muon(Optimizer):
     def __init__(
         self,
         muon_params,
-        adamw_params=None,
+        adam_params=None,
         lr=0.02,
         momentum=0.95,
         nesterov=True,
         ns_steps=5,
         lr_scale_rule="keller-jordan",  # Options: None, 'keller-jordan', 'moonshot', 'original-norm'
         plot_every=0,
-        adamw_kwargs={},
-        **extra_adamw_kwargs,
+        adam_kwargs={},
+        **extra_adam_kwargs,
     ):
         defaults = dict(
             lr=lr,
@@ -121,14 +121,14 @@ class Muon(Optimizer):
         self.steps_taken = 0
         self.plotter = LivePlotter() if plot_every > 0 else None
 
-        # Internal AdamW
-        self.adamw = None
-        if adamw_params is not None:
-            self.adamw = torch.optim.AdamW(
-                adamw_params,
+        # Internal adam
+        self.adam = None
+        if adam_params is not None:
+            self.adam = torch.optim.Adam(
+                adam_params,
                 fused=True,
-                **adamw_kwargs,
-                **extra_adamw_kwargs,
+                **adam_kwargs,
+                **extra_adam_kwargs,
             )
 
     def step(self, closure=None):
@@ -140,8 +140,8 @@ class Muon(Optimizer):
         for group in self.param_groups:
             self._step_muon_group(group)
 
-        if self.adamw is not None:
-            self.adamw.step()
+        if self.adam is not None:
+            self.adam.step()
 
         # Update Plot logic
         self.steps_taken += 1
@@ -219,13 +219,13 @@ class Muon(Optimizer):
 
     def zero_grad(self, set_to_none=True):
         super().zero_grad(set_to_none=set_to_none)
-        if self.adamw is not None:
-            self.adamw.zero_grad(set_to_none=set_to_none)
+        if self.adam is not None:
+            self.adam.zero_grad(set_to_none=set_to_none)
 
     def set_lr(self, lr):
         self.lr = lr
         for group in self.param_groups:
             group["lr"] = lr
-        if self.adamw is not None:
-            for param_group in self.adamw.param_groups:
+        if self.adam is not None:
+            for param_group in self.adam.param_groups:
                 param_group["lr"] = lr
