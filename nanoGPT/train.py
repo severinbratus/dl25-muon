@@ -19,13 +19,14 @@ except ImportError:
     from muon import Muon
 
 # pyHessian
-try:
-    from pyhessian import hessian
-except ImportError:
-    print(
-        "WARNING: pyhessian not installed. Hessian computation will fail if requested."
-    )
-    hessian = None
+# try:
+#     from pyhessian import hessian
+# except ImportError:
+#     print(
+#         "WARNING: pyhessian not installed. Hessian computation will fail if requested."
+#     )
+#     hessian = None
+from hessian_custom import hessian
 
 
 def parse_args():
@@ -37,7 +38,7 @@ def parse_args():
         "--data_dir", type=str, default=None, help="Data directory override"
     )
     parser.add_argument(
-        "--dataset", type=str, default="shakespeare_char", help="Dataset name"
+        "--dataset", type=str, default="shakespeare", help="Dataset name"
     )
     parser.add_argument(
         "--eval_interval", type=int, default=10, help="Eval every N steps"
@@ -144,11 +145,14 @@ class GPTHessianAdapter(torch.nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, x):
+    def forward(self, x, y=None):
         # 1. Get logits from GPT: (Batch, 1, Vocab)
-        logits, _ = self.model(x)
+        logits, _ = self.model(x, y)
 
-        return logits.squeeze(1)  # (Batch, Vocab)
+        return logits.reshape(-1, logits.size(-1))
+
+    def __call__(self, *args, **kwds):
+        return self.forward(*args, **kwds)
 
 
 def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=10):
@@ -162,11 +166,10 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
     # 1. Prepare many small batches
     hessian_dataloader = []
     for _ in range(num_batches):
-        # reuse your existing get_batch logic
         bx, by = get_batch(args, "train", train_data, val_data, device)
 
-        # Prepare targets for the adapter
-        by = by[:, -1]
+        # # Prepare targets for the adapter
+        by = by.reshape(-1)
 
         hessian_dataloader.append((bx, by))
 
@@ -182,18 +185,31 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
             hessian_comp = hessian(
                 model_adapter,
                 criterion,
-                dataloader=hessian_dataloader,  # Pass the list of batches
+                dataloader=hessian_dataloader,
                 cuda=(device == "cuda"),
             )
 
-            # Now this eigenvalue represents the curvature over 200 examples (50*4)
-            # but peak memory usage is still only that of batch_size=4
             top_eigenvalues, _ = hessian_comp.eigenvalues(top_n=1)
             return top_eigenvalues[0], np.mean(hessian_comp.trace())
 
     except Exception as e:
         print(f"Failed to compute Hessian: {e}")
         return 0.0, 0.0
+
+
+def get_hessian_wrapper(model, args, train_data, val_data, device, num_batches=10):
+    is_embedding = lambda name: any(k in name for k in ["wte", "wpe", "embed"])
+    for name, param in model.named_parameters():
+        if is_embedding(name):
+            param.requires_grad = False
+
+    outputs = get_hessian_metrics(
+        model, args, train_data, val_data, device, num_batches
+    )
+    for name, param in model.named_parameters():
+        if is_embedding(name):
+            param.requires_grad = True
+    return outputs
 
 
 # --------------------------------------------
@@ -274,7 +290,7 @@ def main():
     # Load Data
     data_path = os.path.join(args.data_dir, "train.bin")
     train_data = np.memmap(data_path, dtype=np.uint16, mode="r")
-    print(f"Train data size: {train_data.size} bytes")
+    print(f"Train data size: {train_data.size}")
     val_data = np.memmap(
         os.path.join(args.data_dir, "val.bin"), dtype=np.uint16, mode="r"
     )
@@ -283,7 +299,6 @@ def main():
     meta_path = os.path.join(args.data_dir, "meta.pkl")
     vocab_size = 50304  # fallback default
     if os.path.exists(meta_path):
-        import pickle
 
         with open(meta_path, "rb") as f:
             meta = pickle.load(f)
@@ -428,15 +443,15 @@ def main():
             if args.compute_hessian and iter_num % args.eval_interval == 0:
                 old_batch_size = args.batch_size
                 # Use smaller batch for Hessian to avoid OOM
-                args.batch_size = 4
+                args.batch_size = 2
 
                 # Clear gradients to ensure pure Hessian calculation
                 model.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()  # Clear cache
 
                 # Compute (Returns tuple: sharpness, trace)
-                sharpness, trace = get_hessian_metrics(
-                    model, args, train_data, val_data, device, num_batches=25
+                sharpness, trace = get_hessian_wrapper(
+                    model, args, train_data, val_data, device, num_batches=10
                 )
 
                 # Restore
