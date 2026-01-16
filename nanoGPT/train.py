@@ -562,7 +562,7 @@ def main():
                 if WANDB_LOG:
                     wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
 
-                with open(os.path.join(args.out_dir, "hessian_metrics_{RUN_ID}.pkl"), "wb") as f:
+                with open(os.path.join(args.out_dir, f"hessian_metrics_{RUN_ID}.pkl"), "wb") as f:
                     pickle.dump(plot_data, f)
 
 
