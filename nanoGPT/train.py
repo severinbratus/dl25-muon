@@ -19,7 +19,6 @@ try:
 except ImportError:
     from muon import Muon
 
-
 from hessian_custom import hessian
 
 
@@ -95,21 +94,21 @@ def parse_args():
     parser.add_argument("--warmup_iters", type=int, default=50)
     parser.add_argument("--min_lr", type=float, default=1e-4)
 
-    # Hessian Flag
+    # Hessian flags
     parser.add_argument(
         "--compute_hessian",
         action="store_true",
-        help="Compute Hessian sharpness during eval",
+        help="Compute Hessian sharpness (pyHessian) during eval",
     )
     parser.add_argument(
-        "--compute_hessian_precond",
+        "--wc_sharpness",
         action="store_true",
-        help="Compute Hessian precond sharpness during eval",
+        help="Compute Adaptive Worst-Case Sharpness (Monitor.py) during eval",
     )
     parser.add_argument(
-        "--compute_hessian_adaptive",
+        "--precon_sharpness",
         action="store_true",
-        help="Compute Hessian adaptive sharpness during eval",
+        help="Compute Preconditioned Eigenvalues (Monitor.py) during eval",
     )
 
 
@@ -131,14 +130,10 @@ def parse_args():
     parser.add_argument(
         "--use_wandb", action="store_true", help="Use Weights & Biases logging"
     )
-
     # NS plots
-    parser.add_argument(
-        "--plot_ns_convergence",
-        action="store_true",
-        help="Plot NS convergence (not implemented)",
-    )
-
+    parser.add_argument("--plot_ns_convergence",
+                        action="store_true",
+                        help="Plot NS convergence (not implemented)",)
     return parser.parse_args()
 
 
@@ -179,7 +174,7 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
     for _ in range(num_batches):
         bx, by = get_batch(args, "train", train_data, val_data, device)
 
-        # # Prepare targets for the adapter
+        # Prepare targets for the adapter
         by = by.reshape(-1)
 
         hessian_dataloader.append((bx, by))
@@ -206,7 +201,6 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
     except Exception as e:
         print(f"Failed to compute Hessian: {e}")
         return 0.0, 0.0
-
 
 def get_hessian_wrapper(model, args, train_data, val_data, device, num_batches=10):
     is_embedding = lambda name: any(k in name for k in ["wte", "wpe", "embed"])
@@ -454,6 +448,8 @@ def main():
         "lr": [],
         "sharpness": [],
         "trace": [],
+        "wc_sharpness": [],
+        "prec_eig": [],
     }
 
 
@@ -505,12 +501,15 @@ def main():
             iter_num % args.eval_interval == 0 or iter_num % args.save_interval == 0
         ):
             losses = estimate_loss(model, args, train_data, val_data, ctx)
-
-            # --- HESSIAN METRICS ---
+            
+            # 1. pyHessian
             sharpness = -1.0
             trace = -1.0
-            if args.compute_hessian and iter_num % args.eval_interval == 0:
+            t_hessian = 0.0
+            if args.compute_hessian:
+                t_start = time.time()
                 old_batch_size = args.batch_size
+
                 # Use smaller batch for Hessian to avoid OOM
                 args.batch_size = 2
 
@@ -522,8 +521,6 @@ def main():
                 sharpness, trace = get_hessian_wrapper(
                     model, args, train_data, val_data, device, num_batches=10
                 )
-
-                # Restore
                 model.zero_grad(set_to_none=True)
                 args.batch_size = old_batch_size
                 
@@ -537,20 +534,59 @@ def main():
                     "trace": trace,
                 }
            
-                if WANDB_LOG:
-                    wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
+                t_hessian = time.time() - t_start
 
+                # 2. Adaptive Worst-Case Sharpness
+                wc_sharpness = -1.0
+                t_wc = 0.0
+                if args.wc_sharpness:
+                    t_start = time.time()
+                    batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
+                    
+                    wc_sharpness = estimate_worstcase_adaptive_sharpness(
+                        model, batch_fn, device, n_batches=2, rho=0.01
+                    )
+                    
+                    t_wc = time.time() - t_start
+                    payload["wc_sharpness"] = wc_sharpness
+
+                # 3. Preconditioned Eigenvalues
+                prec_eig = -1.0
+                t_prec = 0.0
+                if args.precon_sharpness:
+                    t_start = time.time()
+                    batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
+                    
+                    prec_eig = estimate_preconditioned_eigenvalues(
+                        model, optimizer, batch_fn, device, n_iter=10
+                    )
+                    t_prec = time.time() - t_start
+                    payload["prec_eig"] = prec_eig
+
+                # Update Plot Data
                 for key in payload:
                     plot_data[key].append(payload[key])
 
- 
                 fname = f"hessian_metrics__{optarg}__{RUN_ID}.pkl"
                 with open(os.path.join(args.out_dir, fname), "wb") as f:
                     pickle.dump(plot_data, f)
 
-            print(
-                f"EVAL: step {iter_num}, train loss {losses['train']:.4f}, val loss {losses['val']:.4f}, sharpness {sharpness:.4f}, trace {trace:.4f}"
+                if WANDB_LOG:
+                    wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
+
+
+            # Detailed Logging
+            msg = (
+                f"EVAL: step {iter_num}, train {losses['train']:.4f}, val {losses['val']:.4f} "
             )
+            if args.compute_hessian:
+                msg += f"\n| pyHess: {sharpness:.2f} (t={t_hessian:.1f}s) "
+            if args.wc_sharpness:
+                msg += f"\n| WC Sharp: {wc_sharpness:.4f} (t={t_wc:.1f}s) "
+            if args.precon_sharpness:
+                msg += f"\n| Prec Eig: {prec_eig:.4f} (t={t_prec:.1f}s) "
+            
+            print(msg)
 
             # Save Checkpoint
             if iter_num % args.save_interval == 0:
