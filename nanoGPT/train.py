@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import time
 import math
 import argparse
@@ -277,7 +278,8 @@ def set_lr(optimizer, lr):
 
 def main():
     args = parse_args()
-    os.makedirs(args.out_dir, exist_ok=True)
+    os.makedirs(Path(args.out_dir), exist_ok=True)
+    print("out_dir:", args.out_dir)
     if args.save_interval == 0:
         args.save_interval = args.max_iters - 1
     RUN_ID = args.run_id
@@ -568,6 +570,7 @@ def main():
                     plot_data[key].append(payload[key])
 
                 fname = f"hessian_metrics__{optarg}__{RUN_ID}.pkl"
+                print(f"Saving Hessian metrics to {fname}")
                 with open(os.path.join(args.out_dir, fname), "wb") as f:
                     pickle.dump(plot_data, f)
 

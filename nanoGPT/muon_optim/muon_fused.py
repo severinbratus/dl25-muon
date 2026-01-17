@@ -157,6 +157,7 @@ class Muon(Optimizer):
     def save_metrics(self):
         args = self.args
         path = Path(args.out_dir) / f"muon_metrics__{args.optimizer}__{args.run_id}.pkl"
+        print(f"Saving Muon metrics to {path}")
         metrics_df.to_pickle(path)
 
 

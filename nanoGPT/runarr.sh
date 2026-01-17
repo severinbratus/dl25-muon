@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=muon-prelim
-#SBATCH --time=00:20:00 # NB!!!
+#SBATCH --job-name=muon-primary
+#SBATCH --time=04:00:00 # NB!!!
 #SBATCH --account=deep_learning
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --array=0-10%1
@@ -13,7 +13,7 @@ mkdir -p logs
 
 export OMP_NUM_THREADS=4
 
-EXP_GROUP="prelim"
+EXP_GROUP="primary"
 MANIFEST_FILE="manifests/primary.tsv"
 
 CONFIG_LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" $MANIFEST_FILE)
@@ -34,13 +34,17 @@ python train.py \
   --log_interval 1 \
   --eval_interval 5 \
   --eval_iters 20 \
-  --max_iters 11 \
+  --max_iters 301 \
   --block_size 256 \
   --device cuda \
   --out_dir out/$EXP_GROUP \
   --lr_scale_rule keller-jordan \
   --compute_hessian \
+  --wc_sharpness \
   $CONFIG_LINE
 
 
-# FIXME! max_iters 301
+# FIXME!
+# max_iters 301
+# eval_interval 5
+# 
