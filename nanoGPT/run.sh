@@ -16,7 +16,7 @@ export OMP_NUM_THREADS=8
 
 # Updated to use standard argparse flags
 python train.py \
-    --dataset shakespeare_char \
+    --dataset shakespeare \
     --eval_interval 5 \
     --log_interval 1 \
     --max_iters 200 \
