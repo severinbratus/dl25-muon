@@ -70,9 +70,9 @@ def parse_args():
         help="Gradient accumulation steps",
     )
     parser.add_argument(
-        "--learning_rate", type=float, default=1e-4, help="Max learning rate"
+        "--learning_rate", type=float, default=0.05, help="Max learning rate"
     )
-    parser.add_argument("--max_iters", type=int, default=100, help="Total iterations")
+    parser.add_argument("--max_iters", type=int, default=301, help="Total iterations")
     parser.add_argument("--beta1", type=float, default=0.9)
     parser.add_argument("--beta2", type=float, default=0.95)
     parser.add_argument("--grad_clip", type=float, default=1.0)
@@ -98,8 +98,8 @@ def parse_args():
     )
 
     # LR Schedule
-    parser.add_argument("--warmup_iters", type=int, default=2000)
-    parser.add_argument("--min_lr", type=float, default=6e-5)
+    parser.add_argument("--warmup_iters", type=int, default=50)
+    parser.add_argument("--min_lr", type=float, default=1e-4)
 
     # Hessian Flag
     parser.add_argument(
@@ -392,6 +392,11 @@ def main():
     }
 
     for iter_num in range(args.max_iters):
+        lr = get_lr(iter_num)
+
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = lr
+
         correct_predictions = 0
         total_predictions = 0
 
@@ -426,7 +431,7 @@ def main():
             dt = time.time() - t0
             t0 = time.time()
             print(
-                f"iter {iter_num}: loss {accum_loss:.4f}, time {dt*1000:.2f}ms, lr {args.learning_rate:.2e}, accuracy {correct_predictions/total_predictions*100:.2f}%"
+                f"iter {iter_num}: loss {accum_loss:.4f}, time {dt*1000:.2f}ms, lr {lr:.2e}, accuracy {correct_predictions/total_predictions*100:.2f}%"
             )
 
         # 6. Evaluation and Checkpointing
@@ -460,7 +465,7 @@ def main():
                 plot_data["trace"].append(trace)
                 plot_data["iter"].append(iter_num)
                 plot_data["loss"].append(losses["val"])
-                plot_data["lr"].append(args.learning_rate)
+                plot_data["lr"].append(lr)
 
                 with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
                     pickle.dump(plot_data, f)
