@@ -1,0 +1,5 @@
+--optimizer=muon	--learning_rate=0.02	--min_lr=1e-4	--muon_momentum=0.95	--seed=0	--run_id=22dc535e36
+--optimizer=adam	--learning_rate=6e-4	--min_lr=1e-5 --beta1=0.9	--beta2=0.999	--seed=0	--run_id=ffbb4b7a5d
+--optimizer=baseline_a	--learning_rate=6e-4	--min_lr=1e-5	--muon_momentum=0.95	--seed=0	--run_id=4ab897664c
+--optimizer=baseline_b	--learning_rate=0.02	--min_lr=1e-4	--muon_momentum=0.95	--seed=0	--run_id=62fd18f56b
+--optimizer=baseline_c	--learning_rate=0.02	--min_lr=1e-4	--muon_momentum=0.95	--seed=0	--run_id=0d87588005
