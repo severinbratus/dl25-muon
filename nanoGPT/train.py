@@ -601,7 +601,7 @@ def main():
                     "sharpness": sharpness,
                     "trace": trace,
                 }
-                ckpt_path = os.path.join(args.out_dir, f"ckpt_{iter_num}.pt")
+                ckpt_path = os.path.join(args.out_dir, f"ckpt_{RUN_ID}_{iter_num}.pt")
                 print(f"Saving checkpoint to {ckpt_path}")
                 torch.save(checkpoint, ckpt_path)
 

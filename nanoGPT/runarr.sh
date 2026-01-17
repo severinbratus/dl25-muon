@@ -37,7 +37,7 @@ python train.py \
   --max_iters 301 \
   --block_size 256 \
   --device cuda \
-  --out_dir out/$EXP_GROUP \
+  --out_dir /work/scratch/$USER/out/$EXP_GROUP \
   --lr_scale_rule keller-jordan \
   --compute_hessian \
   --wc_sharpness \
