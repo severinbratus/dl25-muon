@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 import torch
 import math
@@ -113,7 +114,8 @@ class Muon(Optimizer):
         lr_scale_rule: Any = "keller-jordan",
         plot_every=0,
         adam_kwargs={},
-        **extra_adam_kwargs,
+        args={},
+        **extra_kwargs,
     ):
         muon_params_list = list(muon_params)
         # Assuming muon_params is passed as list of (name, param)
@@ -137,18 +139,26 @@ class Muon(Optimizer):
             if adam_params
             else None
         )
+        self.args = args
+        self.extra_kwargs = extra_kwargs
 
     def step(self, closure=None):
         loss = closure() if closure else None
         for group in self.param_groups:
             self._step_muon_group(group, self.steps_taken)
-            metrics_df.to_pickle("muon_metrics.pkl")
+            self.save_metrics()
         if self.adam:
             self.adam.step()
         self.steps_taken += 1
         if self.plotter and self.steps_taken % self.plot_every == 0:
             self.plotter.update_plot()
         return loss
+    
+    def save_metrics(self):
+        args = self.args
+        path = Path(args.out_dir) / f"muon_metrics__{args.optimizer}__{args.run_id}.pkl"
+        metrics_df.to_pickle(path)
+
 
     def _step_muon_group(self, group, step_idx):
         global metrics_df

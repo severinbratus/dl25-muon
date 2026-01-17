@@ -126,7 +126,7 @@ def parse_args():
     parser.add_argument("--compile", action="store_true", help="Use torch.compile")
 
     # Experiment
-    parser.add_argument("--run_id", type=str, default=None, help="Run ID")
+    parser.add_argument("--run_id", type=str, default=time.strftime("%Y%m%d-%H%M%S"), help="Run ID")
     parser.add_argument("--seed", type=int, default=None, help="Seed")
     parser.add_argument(
         "--use_wandb", action="store_true", help="Use Weights & Biases logging"
@@ -286,7 +286,7 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     if args.save_interval == 0:
         args.save_interval = args.max_iters - 1
-    RUN_ID = args.run_id if args.run_id else time.strftime("%Y%m%d-%H%M%S")
+    RUN_ID = args.run_id
 
     # --- DATASET PATH LOGIC ---
     if args.data_dir is None:
@@ -414,6 +414,7 @@ def main():
             ns_steps=ns_steps,
             lr_scale_rule=lr_scale_rule,
             adam_kwargs=adam_kwargs,
+            args=args,
         )
     elif optarg == "baseline_a":
         # SDG + momentum
@@ -514,7 +515,7 @@ def main():
                 args.batch_size = 2
 
                 # Clear gradients to ensure pure Hessian calculation
-                model.zero_grad(set_to_none=True) # type: ignore
+                model.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()  # Clear cache
 
                 # Compute (Returns tuple: sharpness, trace)
@@ -523,7 +524,7 @@ def main():
                 )
 
                 # Restore
-                model.zero_grad(set_to_none=True) # type: ignore
+                model.zero_grad(set_to_none=True)
                 args.batch_size = old_batch_size
                 
                 # get_batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
@@ -537,14 +538,14 @@ def main():
                 }
            
                 if WANDB_LOG:
-                    wandb.log(payload, step=iter_num, commit=False) # type: ignore # commit=False merges this with the main log
+                    wandb.log(payload, step=iter_num, commit=False) # commit=False merges this with the main log
 
                 for key in payload:
                     plot_data[key].append(payload[key])
 
  
-
-                with open(os.path.join(args.out_dir, f"hessian_metrics_{RUN_ID}.pkl"), "wb") as f:
+                fname = f"hessian_metrics__{optarg}__{RUN_ID}.pkl"
+                with open(os.path.join(args.out_dir, fname), "wb") as f:
                     pickle.dump(plot_data, f)
 
             print(
@@ -554,7 +555,7 @@ def main():
             # Save Checkpoint
             if iter_num % args.save_interval == 0:
                 checkpoint = {
-                    "model": model.state_dict(), # type: ignore
+                    "model": model.state_dict(),
                     "optimizer": optimizer.state_dict(),
                     "args": vars(args),
                     "iter_num": iter_num,

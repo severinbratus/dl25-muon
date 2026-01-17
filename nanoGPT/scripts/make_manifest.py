@@ -34,15 +34,16 @@ from typing import Dict, Iterable, List, Tuple
 
 # Learning rates
 LR_RANGE: List[float] = [
-    1e-2,
-    # 3e-3,
-    1e-3,
-    # 3e-4,
-    1e-4,
-    # 3e-5,
-    1e-5,
-    # 3e-6,
-    1e-6
+    0.02
+    # 1e-2,
+    # # 3e-3,
+    # 1e-3,
+    # # 3e-4,
+    # 1e-4,
+    # # 3e-5,
+    # 1e-5,
+    # # 3e-6,
+    # 1e-6
 ]
 
 
@@ -56,11 +57,11 @@ SEEDS: List[int] = list(range(N_SAMPLE_TIMES))
 
 # Optimizers
 OPTIMIZERS: List[str] = [
+    "muon",
+    "adam",
     "baseline_a",
     "baseline_b",
     "baseline_c",
-    "adam",
-    "muon"
 ]
 
 # Muon optimizer hyperparams
@@ -70,7 +71,7 @@ MU_RANGE: List[float] = [0.95]
 # Adam "standard" hyperparams (fixed)
 ADAM_BETA1: float = 0.9
 ADAM_BETA2: float = 0.999
-ADAM_EPS: float = 1e-8
+# ADAM_EPS: float = 1e-8
 ADAM_WEIGHT_DECAY: float = 0.0  # change if you use AdamW semantics
 
 
@@ -117,8 +118,8 @@ def adam_hparam_combos() -> Iterable[Dict[str, object]]:
     yield {
         "beta1": ADAM_BETA1,
         "beta2": ADAM_BETA2,
-        "eps": ADAM_EPS,
-        "weight_decay": ADAM_WEIGHT_DECAY,
+        # "eps": ADAM_EPS,
+        # "weight_decay": ADAM_WEIGHT_DECAY,
     }
 
 
@@ -176,7 +177,8 @@ def write_manifest(path: Path) -> int:
 
 
 def main() -> None:
-    FNAME = "./manifests/lr_search.tsv"
+    from sys import argv
+    FNAME = argv[1] if len(argv) > 1 else "manifest.tsv"
     out = Path(FNAME)
     n = write_manifest(out)
     print(f"Wrote {n} runs to {out.resolve()}")

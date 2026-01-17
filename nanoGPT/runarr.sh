@@ -1,9 +1,9 @@
 #!/bin/bash
-#SBATCH --job-name=muon_sweep
-#SBATCH --time=00:19:00
+#SBATCH --job-name=muon-prelim
+#SBATCH --time=00:20:00 # NB!!!
 #SBATCH --account=deep_learning
 #SBATCH --output=logs/%x-%A_%a.out
-#SBATCH --array=0-999 # FIXME adjust according to number of configs
+#SBATCH --array=0-10%1
 
 # 1. Load Modules / Conda
 source ~/miniconda3/etc/profile.d/conda.sh
@@ -13,7 +13,10 @@ mkdir -p logs
 
 export OMP_NUM_THREADS=4
 
-CONFIG_LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" configs.tsv)
+EXP_GROUP="prelim"
+MANIFEST_FILE="manifests/primary.tsv"
+
+CONFIG_LINE=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" $MANIFEST_FILE)
 if [ -z "$CONFIG_LINE" ]; then
   echo "No config for index ${SLURM_ARRAY_TASK_ID}"
   exit 1
@@ -21,20 +24,23 @@ fi
 
 # Optional: make W&B grouping consistent
 export WANDB_PROJECT="dl25-muon"
-export WANDB_RUN_GROUP="sweep_2026-01-16"
+export WANDB_RUN_GROUP="$EXP_GROUP"
 export WANDB_NAME="A${SLURM_ARRAY_JOB_ID}_T${SLURM_ARRAY_TASK_ID}"
 
 echo "$CONFIG_LINE"
 
 python train.py \
-  --dataset=shakespeare_char \
+  --dataset=shakespeare \
   --log_interval 1 \
   --eval_interval 5 \
   --eval_iters 20 \
-  --max_iters 200 \
+  --max_iters 11 \
   --block_size 256 \
   --device cuda \
-  --out_dir out/muon_test \
-  --lr_scale_rule None \
+  --out_dir out/$EXP_GROUP \
+  --lr_scale_rule keller-jordan \
   --compute_hessian \
   $CONFIG_LINE
+
+
+# FIXME! max_iters 301
