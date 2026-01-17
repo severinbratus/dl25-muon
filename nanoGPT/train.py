@@ -1,3 +1,4 @@
+from collections import defaultdict
 import os
 from pathlib import Path
 import time
@@ -444,17 +445,8 @@ def main():
     X, Y = get_batch(args, "train", train_data, val_data, device)
     t0 = time.time()
 
-    plot_data = {
-        "iter": [],
-        "loss": [],
-        "lr": [],
-        "sharpness": [],
-        "trace": [],
-        "wc_sharpness": [],
-        "prec_eig": [],
-    }
-
-
+    plot_data = defaultdict(list)
+    
     for iter_num in range(args.max_iters):
         lr = get_lr(iter_num)
 
@@ -531,6 +523,7 @@ def main():
                 payload = {
                     "iter": iter_num,
                     "loss": losses["val"],
+                    "loss_train": losses["train"],
                     "lr": lr,
                     "sharpness": sharpness,
                     "trace": trace,

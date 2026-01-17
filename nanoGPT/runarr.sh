@@ -38,7 +38,7 @@ python train.py \
   --block_size 256 \
   --device cuda \
   --out_dir /work/scratch/$USER/out/$EXP_GROUP \
-  --lr_scale_rule keller-jordan \
+  --lr_scale_rule None \
   --compute_hessian \
   --wc_sharpness \
   $CONFIG_LINE
