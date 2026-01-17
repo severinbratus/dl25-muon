@@ -141,7 +141,6 @@ class Muon(Optimizer):
         loss = closure() if closure else None
         for group in self.param_groups:
             self._step_muon_group(group, self.steps_taken)
-            metrics_df.to_pickle("muon_metrics.pkl")
         if self.adam:
             self.adam.step()
         self.steps_taken += 1
@@ -204,6 +203,7 @@ class Muon(Optimizer):
                     ]
                 )
                 metrics_df = pd.concat([metrics_df, new_row], ignore_index=True)
+                metrics_df.to_pickle("muon_metrics.pkl")
 
             scale_factor = 1.0
             if scale_rule == "keller-jordan":
