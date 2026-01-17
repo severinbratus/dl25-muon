@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=muon_sweep
-#SBATCH --time=00:15:00
+#SBATCH --time=00:19:00
 #SBATCH --account=deep_learning
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --array=0-999 # FIXME adjust according to number of configs
@@ -28,7 +28,6 @@ echo "$CONFIG_LINE"
 
 python train.py \
   --dataset=shakespeare_char \
-  --compile \
   --log_interval 1 \
   --eval_interval 5 \
   --eval_iters 20 \
