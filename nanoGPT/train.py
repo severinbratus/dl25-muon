@@ -12,6 +12,14 @@ from tqdm import tqdm
 # Assumes model.py and the NEW muon.py are in the same folder
 from model import GPTConfig, GPT
 
+try:
+    from monitor import (
+        estimate_worstcase_adaptive_sharpness,
+        estimate_preconditioned_eigenvalues,
+    )
+except ImportError:
+    print("WARNING: monitor.py not found. Advanced metrics will fail if requested.")
+
 # Note: Ensure this matches your file structure.
 try:
     from muon_optim.muon_fused import Muon
@@ -19,13 +27,14 @@ except ImportError:
     from muon import Muon
 
 # pyHessian
-try:
-    from pyhessian import hessian
-except ImportError:
-    print(
-        "WARNING: pyhessian not installed. Hessian computation will fail if requested."
-    )
-    hessian = None
+# try:
+#     from pyhessian import hessian
+# except ImportError:
+#     print(
+#         "WARNING: pyhessian not installed. Hessian computation will fail if requested."
+#     )
+#     hessian = None
+from hessian_custom import hessian
 
 
 def parse_args():
@@ -37,7 +46,7 @@ def parse_args():
         "--data_dir", type=str, default=None, help="Data directory override"
     )
     parser.add_argument(
-        "--dataset", type=str, default="shakespeare_char", help="Dataset name"
+        "--dataset", type=str, default="shakespeare", help="Dataset name"
     )
     parser.add_argument(
         "--eval_interval", type=int, default=10, help="Eval every N steps"
@@ -101,11 +110,21 @@ def parse_args():
     parser.add_argument("--warmup_iters", type=int, default=2000)
     parser.add_argument("--min_lr", type=float, default=6e-5)
 
-    # Hessian Flag
+    # Hessian flags
     parser.add_argument(
         "--compute_hessian",
         action="store_true",
-        help="Compute Hessian sharpness during eval",
+        help="Compute Hessian sharpness (pyHessian) during eval",
+    )
+    parser.add_argument(
+        "--wc_sharpness",
+        action="store_true",
+        help="Compute Adaptive Worst-Case Sharpness (Monitor.py) during eval",
+    )
+    parser.add_argument(
+        "--precon_sharpness",
+        action="store_true",
+        help="Compute Preconditioned Eigenvalues (Monitor.py) during eval",
     )
 
     # System
@@ -119,14 +138,11 @@ def parse_args():
         choices=["float32", "bfloat16", "float16"],
     )
     parser.add_argument("--compile", action="store_true", help="Use torch.compile")
-
+    
     # NS plots
-    parser.add_argument(
-        "--plot_ns_convergence",
-        action="store_true",
-        help="Plot NS convergence (not implemented)",
-    )
-
+    parser.add_argument("--plot_ns_convergence",
+                        action="store_true",
+                        help="Plot NS convergence (not implemented)",)
     return parser.parse_args()
 
 
@@ -144,11 +160,14 @@ class GPTHessianAdapter(torch.nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, x):
+    def forward(self, x, y=None):
         # 1. Get logits from GPT: (Batch, 1, Vocab)
-        logits, _ = self.model(x)
+        logits, _ = self.model(x, y)
 
-        return logits.squeeze(1)  # (Batch, Vocab)
+        return logits.reshape(-1, logits.size(-1))
+
+    def __call__(self, *args, **kwds):
+        return self.forward(*args, **kwds)
 
 
 def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=10):
@@ -166,7 +185,7 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
         bx, by = get_batch(args, "train", train_data, val_data, device)
 
         # Prepare targets for the adapter
-        by = by[:, -1]
+        by = by.reshape(-1)
 
         hessian_dataloader.append((bx, by))
 
@@ -195,6 +214,19 @@ def get_hessian_metrics(model, args, train_data, val_data, device, num_batches=1
         print(f"Failed to compute Hessian: {e}")
         return 0.0, 0.0
 
+def get_hessian_wrapper(model, args, train_data, val_data, device, num_batches=10):
+    is_embedding = lambda name: any(k in name for k in ["wte", "wpe", "embed"])
+    for name, param in model.named_parameters():
+        if is_embedding(name):
+            param.requires_grad = False
+
+    outputs = get_hessian_metrics(
+        model, args, train_data, val_data, device, num_batches
+    )
+    for name, param in model.named_parameters():
+        if is_embedding(name):
+            param.requires_grad = True
+    return outputs
 
 # --------------------------------------------
 
@@ -274,7 +306,7 @@ def main():
     # Load Data
     data_path = os.path.join(args.data_dir, "train.bin")
     train_data = np.memmap(data_path, dtype=np.uint16, mode="r")
-    print(f"Train data size: {train_data.size} bytes")
+    print(f"Train data size: {train_data.size}")
     val_data = np.memmap(
         os.path.join(args.data_dir, "val.bin"), dtype=np.uint16, mode="r"
     )
@@ -283,7 +315,6 @@ def main():
     meta_path = os.path.join(args.data_dir, "meta.pkl")
     vocab_size = 50304  # fallback default
     if os.path.exists(meta_path):
-        import pickle
 
         with open(meta_path, "rb") as f:
             meta = pickle.load(f)
@@ -376,6 +407,8 @@ def main():
         "lr": [],
         "sharpness": [],
         "trace": [],
+        "wc_sharpness": [],
+        "prec_eig": [],
     }
 
     for iter_num in range(args.max_iters):
@@ -421,40 +454,73 @@ def main():
             iter_num % args.eval_interval == 0 or iter_num % args.save_interval == 0
         ):
             losses = estimate_loss(model, args, train_data, val_data, ctx)
-
-            # --- HESSIAN METRICS ---
+            
+            # 1. pyHessian
             sharpness = -1.0
             trace = -1.0
-            if args.compute_hessian and iter_num % args.eval_interval == 0:
+            t_hessian = 0.0
+            if args.compute_hessian:
+                t_start = time.time()
                 old_batch_size = args.batch_size
-                # Use smaller batch for Hessian to avoid OOM
-                args.batch_size = 4
-
-                # Clear gradients to ensure pure Hessian calculation
+                args.batch_size = 2
                 model.zero_grad(set_to_none=True)
-                torch.cuda.empty_cache()  # Clear cache
-
-                # Compute (Returns tuple: sharpness, trace)
-                sharpness, trace = get_hessian_metrics(
-                    model, args, train_data, val_data, device, num_batches=25
+                torch.cuda.empty_cache()
+                sharpness, trace = get_hessian_wrapper(
+                    model, args, train_data, val_data, device, num_batches=1
                 )
-
-                # Restore
                 model.zero_grad(set_to_none=True)
                 args.batch_size = old_batch_size
+                t_hessian = time.time() - t_start
 
-                plot_data["sharpness"].append(sharpness)
-                plot_data["trace"].append(trace)
-                plot_data["iter"].append(iter_num)
-                plot_data["loss"].append(losses["val"])
-                plot_data["lr"].append(args.learning_rate)
+            # 2. Adaptive Worst-Case Sharpness
+            wc_sharpness = -1.0
+            t_wc = 0.0
+            if args.wc_sharpness:
+                t_start = time.time()
+                batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
+                
+                wc_sharpness = estimate_worstcase_adaptive_sharpness(
+                    model, batch_fn, device, n_batches=2, rho=0.01
+                )
+                
+                t_wc = time.time() - t_start
 
-                with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
-                    pickle.dump(plot_data, f)
+            # 3. Preconditioned Eigenvalues
+            prec_eig = -1.0
+            t_prec = 0.0
+            if args.precon_sharpness:
+                t_start = time.time()
+                batch_fn = lambda split: get_batch(args, split, train_data, val_data, device)
+                
+                prec_eig = estimate_preconditioned_eigenvalues(
+                    model, optimizer, batch_fn, device, n_iter=10
+                )
+                t_prec = time.time() - t_start
 
-            print(
-                f"EVAL: step {iter_num}, train loss {losses['train']:.4f}, val loss {losses['val']:.4f}, sharpness {sharpness:.4f}, trace {trace:.4f}"
+            # Update Plot Data
+            plot_data["iter"].append(iter_num)
+            plot_data["loss"].append(losses["val"])
+            plot_data["lr"].append(args.learning_rate)
+            plot_data["sharpness"].append(sharpness)
+            plot_data["trace"].append(trace)
+            plot_data["wc_sharpness"].append(wc_sharpness)
+            plot_data["prec_eig"].append(prec_eig)
+
+            with open(os.path.join(args.out_dir, "hessian_metrics.pkl"), "wb") as f:
+                pickle.dump(plot_data, f)
+
+            # Detailed Logging
+            msg = (
+                f"EVAL: step {iter_num}, train {losses['train']:.4f}, val {losses['val']:.4f} "
             )
+            if args.compute_hessian:
+                msg += f"| pyHess: {sharpness:.2f} (t={t_hessian:.1f}s) "
+            if args.wc_sharpness:
+                msg += f"| WC Sharp: {wc_sharpness:.4f} (t={t_wc:.1f}s) "
+            if args.precon_sharpness:
+                msg += f"| Prec Eig: {prec_eig:.4f} (t={t_prec:.1f}s) "
+            
+            print(msg)
 
             # Save Checkpoint
             if iter_num % args.save_interval == 0:
@@ -465,6 +531,8 @@ def main():
                     "iter_num": iter_num,
                     "sharpness": sharpness,
                     "trace": trace,
+                    "wc_sharpness": wc_sharpness,
+                    "prec_eig": prec_eig,
                 }
                 ckpt_path = os.path.join(args.out_dir, f"ckpt_{iter_num}.pt")
                 print(f"Saving checkpoint to {ckpt_path}")

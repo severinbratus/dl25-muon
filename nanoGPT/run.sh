@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=muon_test
-#SBATCH --time=00:15:00
+#SBATCH --time=00:40:00
 #SBATCH --account=deep_learning
 #SBATCH --output=logs/%x-%j.out
 
@@ -19,11 +19,11 @@ python train.py \
     --dataset shakespeare_char \
     --eval_interval 5 \
     --log_interval 1 \
-    --max_iters 200 \
+    --max_iters 16 \
     --batch_size 12 \
     --block_size 256 \
     --device cuda \
     --out_dir out/muon_test \
     --lr_scale_rule None \
     --use_muon \
-    --compute_hessian \
+    --wc_sharpness \

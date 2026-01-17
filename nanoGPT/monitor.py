@@ -80,16 +80,14 @@ def weight_ascent_step_momentum(model, x, y, loss_f, orig_param_dict, delta_dict
 
     return delta_dict, prev_delta_dict
 
+@torch.compiler.disable
 def estimate_worstcase_adaptive_sharpness(model, get_batch_fn, device, n_batches=2, rho=0.01, adaptive=True):
-    """
-    Main entry point for sharpness calculation in train.py
-    """
     print(f"Measuring Sharpness (rho={rho}, adaptive={adaptive})...")
     
-    # Wrap the model
     wrapped_model = GPTSharpnessAdapter(model)
-    wrapped_model.eval() 
+    wrapped_model.eval()
     
+    # Save state
     orig_state_dict = copy.deepcopy(wrapped_model.model.state_dict())
     orig_params = {n: p.clone() for n, p in wrapped_model.named_parameters() if p.requires_grad}
     
@@ -98,52 +96,59 @@ def estimate_worstcase_adaptive_sharpness(model, get_batch_fn, device, n_batches
         x, y = get_batch_fn('train')
         batches.append((x, y))
 
-    n_iters = 10 
+    n_iters = 10
     momentum = 0.75
-    step_size = 2.0 * rho 
+    step_size = 2.0 * rho
     
     total_sharpness = 0.0
     
-    for x, y in batches:
-        # Reset to origin
-        wrapped_model.model.load_state_dict(orig_state_dict)
-        
-        # Initialize delta_dict using wrapped_model names to match orig_params
-        delta_dict = {n: torch.zeros_like(p) for n, p in wrapped_model.named_parameters() if p.requires_grad}
-        delta_dict = random_init_lw(delta_dict, rho, orig_params, adaptive=adaptive)
-        prev_delta_dict = {n: d.clone() for n, d in delta_dict.items()}
-        
-        # Apply init
-        with torch.no_grad():
-            for n, p in wrapped_model.named_parameters():
-                if n in delta_dict: p.data += delta_dict[n]
-
-        # Calculate initial loss
-        with torch.no_grad():
-            init_logits = wrapped_model(x)
-            init_loss = gpt_loss_func(init_logits, y).item()
-
-        # Maximization loop
-        current_loss = init_loss
-        for _ in range(n_iters):
-            # The adapter handles the flattening and dropping the loss tuple.
-            delta_dict, prev_delta_dict = weight_ascent_step_momentum(
-                wrapped_model, x, y, gpt_loss_func, orig_params, delta_dict, prev_delta_dict,
-                step_size, rho, momentum, adaptive=adaptive
-            )
+    try: # Wrap in try/finally to ensure model restoration
+        for x, y in batches:
+            # Reset to origin
+            wrapped_model.model.load_state_dict(orig_state_dict)
             
+            # Initialize delta_dict
+            delta_dict = {n: torch.zeros_like(p) for n, p in wrapped_model.named_parameters() if p.requires_grad}
+            delta_dict = random_init_lw(delta_dict, rho, orig_params, adaptive=adaptive)
+            prev_delta_dict = {n: d.clone() for n, d in delta_dict.items()}
+            
+            # Apply init
             with torch.no_grad():
-                logits = wrapped_model(x)
-                loss = gpt_loss_func(logits, y).item()
-                if loss > current_loss:
-                    current_loss = loss
-        
-        sharpness = current_loss - init_loss
-        total_sharpness += sharpness
+                for n, p in wrapped_model.named_parameters():
+                    if n in delta_dict: p.data += delta_dict[n]
 
-    # Cleanup
-    wrapped_model.model.load_state_dict(orig_state_dict)
-    
+            # Calculate initial loss
+            with torch.no_grad():
+                init_logits = wrapped_model(x)
+                init_loss = gpt_loss_func(init_logits, y).item()
+
+            # Maximization loop
+            current_loss = init_loss
+            for _ in range(n_iters):
+                delta_dict, prev_delta_dict = weight_ascent_step_momentum(
+                    wrapped_model, x, y, gpt_loss_func, orig_params, delta_dict, prev_delta_dict,
+                    step_size, rho, momentum, adaptive=adaptive
+                )
+                
+                with torch.no_grad():
+                    logits = wrapped_model(x)
+                    loss = gpt_loss_func(logits, y).item()
+                    if loss > current_loss:
+                        current_loss = loss
+            
+            sharpness = current_loss - init_loss
+            total_sharpness += sharpness
+
+    except Exception as e:
+        print(f"WARNING: Sharpness calculation failed with error: {e}")
+        # Ensure we return a safe dummy value so training continues
+        return 0.0
+
+    finally:
+        # Restore weights AND Clear Gradients
+        wrapped_model.model.load_state_dict(orig_state_dict)
+        wrapped_model.zero_grad(set_to_none=True)
+        
     return total_sharpness / n_batches
 
 # -----------------------------------------------------------------------------
@@ -198,24 +203,39 @@ def estimate_worstcase_adaptive_sharpness(model, get_batch_fn, device, n_batches
 
 
 def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, n_iter=10, sigma=1e-3, epsilon=1e-6):
-    """
-    Efficiently estimates the top eigenvalue of M^{-1}H using Finite Difference HVP.
-    """
+    print("DEBUG: Starting eigenvalue estimation (using standard linear solver)...")
+    
     # Setup Phase
     with torch.no_grad():
-        M_factors = {}
+        M_matrices = {}  # Changed from M_factors to M_matrices
         muon_params = []
         
-        # Identify Muon parameters and pre-factorize M
+        count_total = 0
+        count_muon_group = 0
+        count_no_buffer = 0
+        
+        # Identify Muon parameters and prepare M matrices
         for group in optimizer.param_groups:
+            # Check if this group uses Muon (has 2D params)
             is_muon_group = any(p.ndim >= 2 for p in group['params'])
-            if not is_muon_group: continue
+            if not is_muon_group: 
+                continue
+
+            count_muon_group += 1
 
             for p in group['params']:
-                if p.grad is None or p.ndim < 2: continue
+                count_total += 1
                 
+                # Check 1: Dimensions
+                if p.ndim < 2: 
+                    continue
+                
+                # Check 2: Buffer Existence
                 state = optimizer.state[p]
-                if 'momentum_buffer' not in state: continue
+                if 'momentum_buffer' not in state:
+                    print(f"DEBUG: Param {p.shape} skipped - No momentum_buffer found.")
+                    count_no_buffer += 1
+                    continue
                 
                 G_t = state['momentum_buffer']
                 
@@ -223,7 +243,7 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
                 O_t = G_t.bfloat16()
                 O_t /= (O_t.norm() + 1e-7)
                 if O_t.shape[0] > O_t.shape[1]: O_t = O_t.T
-                for _ in range(5):
+                for _ in range(20):
                     A = O_t @ O_t.T
                     B = -4.7750 * A + 2.0315 * A @ A
                     O_t = 3.4445 * O_t + B @ O_t
@@ -235,16 +255,23 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
                 if R > C: M = G_t.T @ O_t  # Tall
                 else:     M = G_t @ O_t.T  # Wide
                 
-                # Factorize M
-                M_reg = M + torch.eye(M.size(0), device=device, dtype=M.dtype) * epsilon
-                try:
-                    L = torch.linalg.cholesky(M_reg.float())
-                    M_factors[p] = L.to(p.dtype)
-                    muon_params.append(p)
-                except RuntimeError:
-                    pass 
+                # Prepare M for Solving
+                # We symmetrize and add epsilon to diagonal to ensure invertibility
+                M = 0.5 * (M + M.T)
+                diag_mean = M.diagonal().abs().mean()
+                damping = max(epsilon, 1e-3 * diag_mean.item())
+                M_reg = M + torch.eye(M.size(0), device=device, dtype=M.dtype) * damping
+                
+                # STORE MATRIX DIRECTLY 
+                M_matrices[p] = M_reg
+                muon_params.append(p)
+
+        print(f"DEBUG: Setup Complete. Total Params: {count_total}")
+        print(f"DEBUG: - No Buffer: {count_no_buffer}")
+        print(f"DEBUG: - Successfully Prepared: {len(muon_params)}")
 
         if not muon_params:
+            print("DEBUG: No parameters eligible for estimation. Returning 0.0.")
             return 0.0
 
         # Initialize v
@@ -253,6 +280,7 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
         for p in v: v[p] /= global_norm
 
     # Iteration Loop 
+    print(f"DEBUG: Starting {n_iter} power iterations...")
     X, Y = get_batch_fn('train')
     eigenvalue = 0.0
     
@@ -298,18 +326,26 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
             with torch.no_grad():
                 z = {}
                 for p in muon_params:
-                    L = M_factors[p]
+                    M_reg = M_matrices[p]
                     w_k = w[p]
+                    
+                    # SOLVE using torch.linalg.solve instead of cholesky_solve
+                    # Note: We cast to float for stability during inversion
                     if p.shape[0] > p.shape[1]: # Tall
-                        sol = torch.cholesky_solve(w_k.T.float(), L.float())
+                        # Original: z = (M^-1 w^T)^T = w M^-1
+                        # Solve M * X = w^T
+                        sol = torch.linalg.solve(M_reg.float(), w_k.T.float())
                         z[p] = sol.T.type_as(p)
                     else: # Wide
-                        sol = torch.cholesky_solve(w_k.float(), L.float())
+                        # Original: z = M^-1 w
+                        # Solve M * X = w
+                        sol = torch.linalg.solve(M_reg.float(), w_k.float())
                         z[p] = sol.type_as(p)
 
                 # Rayleigh Quotient
                 num = sum((v[p] * z[p]).sum() for p in muon_params)
                 eigenvalue = num.item()
+                print(f"DEBUG: Iter {i} estimated eigenvalue: {eigenvalue}")
 
                 # Update v
                 z_norm = torch.sqrt(sum((z_p.flatten()**2).sum() for z_p in z.values()))
@@ -318,6 +354,11 @@ def estimate_preconditioned_eigenvalues(model, optimizer, get_batch_fn, device, 
 
     finally:
         model.train(was_training)
-        del base_grads, w, z, v, M_factors
+        # Clean up memory
+        if 'base_grads' in locals(): del base_grads
+        if 'w' in locals(): del w
+        if 'z' in locals(): del z
+        if 'v' in locals(): del v
+        if 'M_matrices' in locals(): del M_matrices
 
     return eigenvalue
