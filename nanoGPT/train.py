@@ -1,5 +1,6 @@
 from collections import defaultdict
 import os
+import random
 from pathlib import Path
 import time
 import math
@@ -137,6 +138,19 @@ def parse_args():
                         action="store_true",
                         help="Plot NS convergence (not implemented)",)
     return parser.parse_args()
+
+
+def seed_everything(seed: int):
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True)
 
 
 # --- pyHessian Helper Classes & Functions ---
@@ -284,6 +298,9 @@ def main():
     if args.save_interval == 0:
         args.save_interval = args.max_iters - 1
     RUN_ID = args.run_id
+    if args.seed is not None:
+        seed_everything(args.seed)
+        print(f"Using seed: {args.seed}")
 
     # --- DATASET PATH LOGIC ---
     if args.data_dir is None:
@@ -491,7 +508,7 @@ def main():
             )
 
         # 6. Evaluation and Checkpointing
-        if iter_num > 0 and (
+        if (
             iter_num % args.eval_interval == 0 or iter_num % args.save_interval == 0
         ):
             losses = estimate_loss(model, args, train_data, val_data, ctx)
