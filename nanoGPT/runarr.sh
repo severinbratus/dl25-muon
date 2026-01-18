@@ -36,6 +36,7 @@ python train.py \
   --eval_iters 20 \
   --max_iters 301 \
   --block_size 256 \
+  --dropout 0.2 \
   --device cuda \
   --out_dir /work/scratch/$USER/out/$EXP_GROUP \
   --lr_scale_rule None \

@@ -1,24 +1,3 @@
-## Install notes
-
-Severin: my conda setup to run the `curvlinops` notebook from here: https://curvlinops.readthedocs.io/en/latest/basic_usage/example_matrix_vector_products.html
-
-```sh
-# older version of mkl
-conda create -n torch-gpu   python=3.11   "mkl<2024.1" "intel-openmp<2024.1"   -c defaults -y
-conda activate torch-gpu
-
-# pytorch-cuda=12.4
-conda install pytorch torchvision torchaudio pytorch-cuda=12.4   -c pytorch -c nvidia -y
-
-uv pip install matplotlib
-uv pip install curvlinops-for-pytorch
-```
-
-My specs:
-```
-NVIDIA-SMI 580.95.05              Driver Version: 580.95.05      CUDA Version: 13.0
-```
-
 # Getting Started
 
 ## 1. Connect to the Cluster
@@ -27,6 +6,7 @@ Connect to the login node via SSH using your university credentials on a local t
 ssh <your_username>@student-cluster.inf.ethz.ch
 ```
 Do NOT try to use the JupyterHub link provided, as it will launch an interactive session and use up those precious 90 GPU hours.
+
 ## 2. One-Time Setup
 ### Step A: Install Miniconda
 ```bash
@@ -61,7 +41,6 @@ Run the following simple script and check the logs directory for the latest outp
 sbatch run.sh
 ```
 If the output log shows no big errors and you see a few iterations of training, you're all good to begin! Note the format of the `run.sh` file for job submissions to this cluster.
-
 
 ## 4. Modifications to nanoGPT
 
