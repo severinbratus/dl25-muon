@@ -49,7 +49,6 @@ LR_RANGE: List[float] = [
 
 # Batch sizes
 BSIZE_RANGE: List[int] = [12]
-# BSIZE_RANGE: List[int] = [6, 12]
 
 # How many repeated samples (e.g., different seeds) per config
 N_SAMPLE_TIMES: int = 1
@@ -72,7 +71,7 @@ MU_RANGE: List[float] = [0.95]
 ADAM_BETA1: float = 0.9
 ADAM_BETA2: float = 0.999
 # ADAM_EPS: float = 1e-8
-ADAM_WEIGHT_DECAY: float = 0.0  # change if you use AdamW semantics
+# ADAM_WEIGHT_DECAY: float = 0.0  # change if you use AdamW semantics
 
 
 
