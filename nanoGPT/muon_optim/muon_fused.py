@@ -184,6 +184,9 @@ class Muon(Optimizer):
             g = p.grad.add(buf, alpha=momentum) if nesterov else buf
             g_flat = g.view(g.size(0), -1) if g.ndim > 2 else g
 
+            if ns_steps == -1:
+                ns_steps = 20 if "attn.c_proj" in name else 5
+                print(f"Using variable ns_steps for {name} : {ns_steps}")
             g_ortho = newton_schulz(g_flat, steps=ns_steps)
 
             with torch.no_grad():
