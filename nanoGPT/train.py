@@ -48,9 +48,9 @@ def parse_args():
     )
 
     # Model Config
-    parser.add_argument("--n_layer", type=int, default=12)
-    parser.add_argument("--n_head", type=int, default=12)
-    parser.add_argument("--n_embd", type=int, default=768)
+    parser.add_argument("--n_layer", type=int, default=6)
+    parser.add_argument("--n_head", type=int, default=6)
+    parser.add_argument("--n_embd", type=int, default=96)
     parser.add_argument("--block_size", type=int, default=512)
     parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument(
